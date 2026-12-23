@@ -1,759 +1,601 @@
-.ks-shell {
+.ks-stage-root {
+  position: relative;
   width: 100%;
-  max-width: 1380px;
-  margin: 0 auto;
-  padding: 16px 20px 28px;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  height: 100svh;
+  min-height: 600px;
+  overflow: hidden;
+  background: linear-gradient(
+    180deg,
+    var(--family-sky-top) 0%,
+    var(--family-sky-peach) 55%,
+    var(--family-sky-cream) 100%
+  );
+  font-family: var(--family-font);
+  color: var(--family-navy);
+  user-select: none;
 }
 
-/* Header bar */
-.ks-header {
+/* Full-bleed painted 2D soccer pitch canvas */
+.ks-world-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  cursor: pointer;
+  transition: filter 0.35s ease, transform 0.35s ease;
+}
+
+.ks-world-canvas--blurred {
+  filter: blur(8px) saturate(1.04);
+  transform: scale(1.02);
+  cursor: default;
+}
+
+/* ===========================
+   START SCREEN OVERLAY
+   =========================== */
+.ks-start-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 249, 240, 0.28);
+  backdrop-filter: blur(6px);
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: clamp(18px, 3vw, 34px) clamp(18px, 4vw, 48px);
+  z-index: 20;
+  gap: 18px;
+  overflow-y: auto;
+}
+
+/* 1. Big rounded banner */
+.ks-start-banner {
+  position: relative;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(20px, 3vw, 30px) clamp(22px, 3.5vw, 36px);
+  border-radius: var(--radius-banner);
+  background: linear-gradient(135deg, #1e88e5 0%, #4ba3ec 100%);
+  box-shadow: 0 18px 42px rgba(30, 136, 229, 0.24);
+  text-align: left;
+  color: var(--family-white);
+}
+
+.ks-banner-top-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  background: #0f172a;
-  color: #f8fafc;
-  padding: 14px 20px;
-  border-radius: 16px;
-  border: 1px solid #1e293b;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
-}
-
-.ks-brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  text-align: left;
-}
-
-.ks-brand-badge {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #10b981, #059669);
-  display: grid;
-  place-items: center;
-  font-size: 22px;
-  box-shadow: 0 4px 12px rgba(16, 185, 129, 0.35);
-  flex-shrink: 0;
-}
-
-.ks-brand h1 {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: #ffffff;
-  line-height: 1.2;
-}
-
-.ks-brand p {
-  margin: 2px 0 0;
-  font-size: 0.8rem;
-  color: #94a3b8;
-}
-
-.ks-toolbar {
-  display: flex;
+  margin-bottom: 10px;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
 }
 
-.ks-segmented {
+.ks-yellow-tag {
   display: inline-flex;
-  background: #1e293b;
-  padding: 3px;
-  border-radius: 10px;
-  border: 1px solid #334155;
+  align-items: center;
+  padding: 5px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--family-gold);
+  color: var(--family-navy);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  box-shadow: 0 4px 12px rgba(27, 42, 65, 0.12);
 }
 
-.ks-segmented button {
-  border: none;
-  background: transparent;
-  color: #94a3b8;
+.ks-green-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--family-green-bg);
+  color: var(--family-green-text);
   font-size: 0.78rem;
   font-weight: 700;
-  padding: 6px 11px;
-  border-radius: 7px;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  box-shadow: 0 4px 12px rgba(27, 42, 65, 0.08);
 }
 
-.ks-segmented button.is-active {
-  background: #10b981;
-  color: #052e16;
+.ks-green-chip__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--family-green-dot);
 }
 
-.ks-score-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 13px;
-  border-radius: 10px;
-  background: rgba(245, 158, 11, 0.15);
-  border: 1px solid rgba(245, 158, 11, 0.4);
-  color: #fbbf24;
+.ks-start-banner__title {
+  margin: 0;
+  font-size: clamp(1.75rem, 3.6vw, 2.7rem);
   font-weight: 800;
-  font-size: 0.86rem;
-  font-variant-numeric: tabular-nums;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  color: var(--family-white);
 }
 
-.ks-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 12px;
-  border-radius: 10px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #e2e8f0;
-  font-size: 0.8rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
+.ks-start-banner__desc {
+  margin: 8px 0 0;
+  font-size: clamp(0.92rem, 1.5vw, 1.06rem);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.94);
+  max-width: 62ch;
 }
 
-.ks-icon-btn:hover {
-  background: #273549;
-  border-color: #475569;
-}
-
-.ks-icon-btn.is-active {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: #38bdf8;
-  color: #7dd3fc;
-}
-
-/* Main workspace grid */
-.ks-grid {
+/* 2. Row of rounded mode cards */
+.ks-mode-row {
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
-  gap: 18px;
-  align-items: start;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(14px, 2vw, 22px);
 }
 
-@media (max-width: 1020px) {
-  .ks-grid {
+@media (max-width: 820px) {
+  .ks-mode-row {
     grid-template-columns: 1fr;
   }
 }
 
-/* Left Pitch Stage */
-.ks-pitch-card {
-  position: relative;
-  background: #0f172a;
-  border-radius: 20px;
-  border: 2px solid #1e293b;
-  overflow: hidden;
-  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
+.ks-mode-card {
+  border: none;
+  border-radius: var(--radius-card);
+  background: linear-gradient(155deg, #3298ee 0%, #1e88e5 100%);
+  padding: 20px;
+  text-align: left;
+  color: var(--family-white);
+  cursor: pointer;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-soft);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
-.ks-pitch-stage {
-  position: relative;
+.ks-mode-card:hover {
+  transform: translateY(-3px);
+}
+
+.ks-mode-card.is-selected {
+  box-shadow:
+    0 0 0 4px var(--family-gold),
+    0 0 28px rgba(255, 193, 7, 0.55),
+    0 16px 34px rgba(27, 42, 65, 0.16);
+}
+
+.ks-mode-card__art {
   width: 100%;
-  aspect-ratio: 16 / 10.6;
-  min-height: 360px;
-  background: #14532d;
+  height: 92px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.16);
+  display: grid;
+  place-items: center;
   overflow: hidden;
 }
 
-.ks-pitch-canvas {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-/* Top HUD over pitch */
-.ks-pitch-hud {
-  position: absolute;
-  top: 12px;
-  left: 14px;
-  right: 14px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  pointer-events: none;
-  z-index: 5;
-}
-
-.ks-hud-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #f8fafc;
-  font-size: 0.8rem;
-  font-weight: 700;
-  backdrop-filter: blur(6px);
-}
-
-.ks-hud-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #10b981;
-}
-
-.ks-hud-dot--amber {
-  background: #f59e0b;
-}
-
-.ks-hud-dot--blue {
-  background: #38bdf8;
-}
-
-/* Goal & Feedback Banners */
-.ks-banner-wrap {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  z-index: 8;
-}
-
-.ks-goal-banner {
-  padding: 16px 32px;
-  border-radius: 20px;
-  background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 50%, #10b981 100%);
-  color: #052e16;
-  border: 4px solid #ffffff;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-  text-align: center;
-  animation: ks-pop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.ks-goal-banner__title {
-  font-size: clamp(1.75rem, 4vw, 2.75rem);
-  font-weight: 900;
-  letter-spacing: 0.04em;
-  line-height: 1.05;
-  text-shadow: 0 2px 0 rgba(255, 255, 255, 0.5);
-}
-
-.ks-goal-banner__sub {
-  margin-top: 4px;
-  font-size: 0.92rem;
+.ks-mode-card__label {
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--family-gold);
+  color: var(--family-navy);
+  font-size: 0.7rem;
   font-weight: 800;
-  color: #064e3b;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
-.ks-miss-banner {
-  padding: 12px 24px;
-  border-radius: 14px;
-  background: rgba(15, 23, 42, 0.92);
-  color: #fde68a;
-  border: 2px solid #f59e0b;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
-  text-align: center;
-  animation: ks-pop 0.28s ease-out;
-}
-
-.ks-miss-banner__title {
+.ks-mode-card__title {
+  margin: 0;
   font-size: 1.25rem;
   font-weight: 800;
-  color: #fbbf24;
+  color: var(--family-white);
+  line-height: 1.2;
 }
 
-.ks-miss-banner__sub {
-  font-size: 0.85rem;
-  color: #e2e8f0;
-  margin-top: 3px;
+.ks-mode-card__desc {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
+  line-height: 1.4;
 }
 
-/* Set Complete Overlay */
-.ks-set-complete {
-  position: absolute;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.88);
-  backdrop-filter: blur(6px);
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  z-index: 12;
-}
-
-.ks-set-card {
+/* 3. Start screen bottom bar */
+.ks-start-footer {
   width: 100%;
-  max-width: 420px;
-  background: #1e293b;
-  border: 2px solid #10b981;
+  max-width: 1080px;
+  margin: 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+/* Bottom left: white sensitivity pill */
+.ks-sensitivity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--family-white);
+  box-shadow: var(--shadow-pill);
+}
+
+.ks-sensitivity-pill button {
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--family-navy);
+  font-size: 0.86rem;
+  font-weight: 700;
+  padding: 10px 18px;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.ks-sensitivity-pill button:hover {
+  background: var(--family-blue-soft);
+}
+
+.ks-sensitivity-pill button.is-active {
+  background: var(--family-blue);
+  color: var(--family-white);
+  box-shadow: 0 6px 14px rgba(30, 136, 229, 0.28);
+}
+
+/* Bottom right: big orange start button with yellow outline and play icon */
+.ks-start-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 32px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--family-orange);
+  color: var(--family-white);
+  font-size: 1.12rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 4px var(--family-gold),
+    var(--shadow-orange-cta);
+  transition: transform 0.18s ease, filter 0.18s ease;
+}
+
+.ks-start-cta:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.04);
+}
+
+.ks-start-cta:active {
+  transform: translateY(0);
+}
+
+/* ===========================
+   IN-GAME HUD (CLEAN & SOFT)
+   =========================== */
+.ks-hud-top {
+  position: absolute;
+  top: 20px;
+  left: 22px;
+  right: 22px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: none;
+  z-index: 15;
+}
+
+/* Top left: white progress box + cream score box */
+.ks-hud-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+.ks-progress-box {
+  background: var(--family-white);
   border-radius: 20px;
-  padding: 24px;
-  text-align: center;
-  color: #f8fafc;
-  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.5);
+  padding: 11px 18px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
 }
 
-.ks-set-card h2 {
-  margin: 0 0 6px;
-  font-size: 1.5rem;
-  color: #ffffff;
-}
-
-.ks-set-card p {
-  margin: 0 0 18px;
-  font-size: 0.88rem;
-  color: #cbd5e1;
-}
-
-.ks-set-stats {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  margin-bottom: 18px;
-}
-
-.ks-set-stat {
-  background: #0f172a;
-  border: 1px solid #334155;
-  border-radius: 12px;
-  padding: 10px;
-}
-
-.ks-set-stat span {
-  display: block;
+.ks-box-label {
   font-size: 0.72rem;
-  color: #94a3b8;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  color: var(--family-navy-muted);
 }
 
-.ks-set-stat strong {
-  display: block;
-  margin-top: 2px;
-  font-size: 1.25rem;
-  color: #34d399;
-  font-variant-numeric: tabular-nums;
-}
-
-.ks-primary-btn {
-  border: none;
-  border-radius: 12px;
-  padding: 12px 22px;
-  font-size: 0.95rem;
+.ks-progress-value {
+  font-size: 1.18rem;
   font-weight: 800;
-  background: #10b981;
-  color: #052e16;
-  cursor: pointer;
-  transition: transform 0.12s, filter 0.15s;
-}
-
-.ks-primary-btn:hover {
-  filter: brightness(1.07);
-  transform: translateY(-1px);
-}
-
-/* Pitch Bottom Control Strip (Instruction + Demo / Quick Controls) */
-.ks-pitch-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 18px;
-  background: #0b1220;
-  border-top: 1px solid #1e293b;
-  color: #cbd5e1;
-  font-size: 0.84rem;
-}
-
-.ks-cue {
+  color: var(--family-navy);
+  font-variant-numeric: tabular-nums;
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-weight: 600;
-  color: #e2e8f0;
+  gap: 8px;
+}
+
+.ks-angle-chip {
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--family-blue-soft);
+  color: var(--family-blue);
+}
+
+.ks-score-box {
+  background: var(--family-cream);
+  border-radius: 20px;
+  padding: 11px 20px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   text-align: left;
 }
 
-.ks-cue-badge {
-  padding: 4px 9px;
-  border-radius: 6px;
-  font-size: 0.72rem;
+.ks-score-value {
+  font-size: 1.38rem;
   font-weight: 800;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  background: #1e293b;
-  color: #38bdf8;
-  border: 1px solid #334155;
-}
-
-.ks-cue-badge--go {
-  background: rgba(16, 185, 129, 0.2);
-  color: #34d399;
-  border-color: rgba(16, 185, 129, 0.45);
-}
-
-.ks-demo-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.ks-demo-slider {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: #1e293b;
-  padding: 5px 10px;
-  border-radius: 8px;
-  border: 1px solid #334155;
-  font-size: 0.78rem;
-  font-weight: 600;
-}
-
-.ks-demo-slider input[type='range'] {
-  width: 115px;
-  accent-color: #10b981;
-  cursor: pointer;
-}
-
-.ks-mini-btn {
-  padding: 6px 11px;
-  border-radius: 8px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #f8fafc;
-  font-size: 0.78rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.ks-mini-btn:hover {
-  background: #334155;
-}
-
-.ks-mini-btn--green {
-  background: #059669;
-  border-color: #10b981;
-  color: #ffffff;
-}
-
-.ks-mini-btn--green:hover {
-  background: #10b981;
-  color: #052e16;
-}
-
-/* Right Telemetry Panel */
-.ks-telemetry-col {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.ks-camera-card {
-  background: #0f172a;
-  border-radius: 18px;
-  padding: 12px;
-  border: 1px solid #1e293b;
-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ks-camera-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ks-camera-select {
-  flex: 1;
-  min-width: 140px;
-  background: #1e293b;
-  color: #e2e8f0;
-  border: 1px solid #334155;
-  border-radius: 8px;
-  padding: 6px 8px;
-  font-size: 0.76rem;
-}
-
-/* Telemetry Dashboard Card */
-.ks-panel {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
-  border-radius: 18px;
-  padding: 16px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  text-align: left;
-  color: #0f172a;
-}
-
-.ks-panel-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ks-panel-header h2 {
-  margin: 0;
-  font-size: 0.95rem;
-  font-weight: 800;
-  color: #0f172a;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.ks-target-tag {
-  font-size: 0.74rem;
-  font-weight: 700;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: #ecfdf5;
-  color: #047857;
-  border: 1px solid #a7f3d0;
-}
-
-/* Primary Knee Angle Card with Goniometer */
-.ks-metric-hero {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ks-metric-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.ks-metric-label {
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: #475569;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.ks-metric-value-lg {
-  font-size: 2.25rem;
-  font-weight: 900;
-  line-height: 1;
-  color: #0f172a;
+  color: var(--family-orange);
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 
-.ks-metric-value-lg.is-target {
-  color: #059669;
-}
-
-.ks-zone-pill {
-  font-size: 0.72rem;
-  font-weight: 800;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  color: #334155;
-}
-
-.ks-zone-pill.is-target {
-  background: #d1fae5;
-  color: #065f46;
-}
-
-.ks-zone-pill.is-ready {
-  background: #dbeafe;
-  color: #1e40af;
-}
-
-/* Goniometer Progress Bar */
-.ks-goniometer {
-  position: relative;
-  height: 14px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  overflow: visible;
-}
-
-.ks-goniometer__fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 60ms linear, background-color 0.15s ease;
-  background: linear-gradient(90deg, #3b82f6 0%, #f59e0b 75%, #10b981 100%);
-}
-
-.ks-goniometer__threshold {
-  position: absolute;
-  top: -4px;
-  bottom: -4px;
-  width: 3px;
-  background: #0f172a;
-  border-radius: 2px;
-}
-
-.ks-goniometer__labels {
+/* Top right: 5 round white buttons in exact order */
+.ks-hud-actions {
   display: flex;
-  justify-content: space-between;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: #64748b;
-  margin-top: 2px;
-}
-
-/* 3-card Grid for Speed, Accuracy, Kicks Completed */
-.ks-metric-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: flex-start;
   gap: 10px;
+  pointer-events: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
-.ks-stat-box {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 12px;
+.ks-round-action {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 4px;
 }
 
-.ks-stat-box--wide {
-  grid-column: 1 / -1;
-}
-
-.ks-stat-val {
-  font-size: 1.55rem;
-  font-weight: 900;
-  color: #0f172a;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-}
-
-.ks-stat-sub {
-  font-size: 0.75rem;
-  color: #64748b;
-}
-
-.ks-kicks-dots {
+.ks-round-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--family-white);
+  color: var(--family-navy);
   display: grid;
-  grid-template-columns: repeat(10, 1fr);
-  gap: 5px;
-  margin-top: 6px;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: var(--shadow-pill);
+  transition: transform 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
-.ks-kick-dot {
-  height: 10px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  transition: background 0.2s, transform 0.2s;
+.ks-round-btn:hover {
+  transform: translateY(-2px);
+  background: var(--family-cream);
 }
 
-.ks-kick-dot.is-goal {
-  background: #10b981;
+.ks-round-btn.is-active {
+  background: var(--family-blue);
+  color: var(--family-white);
 }
 
-.ks-kick-dot.is-miss {
-  background: #f59e0b;
+.ks-round-btn__label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--family-navy);
+  background: rgba(255, 255, 255, 0.85);
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  box-shadow: 0 3px 8px rgba(27, 42, 65, 0.08);
 }
 
-.ks-kick-dot.is-current {
-  background: #38bdf8;
-  transform: scaleY(1.25);
+/* Bottom centre: one white pill with short instruction and blue action tag */
+.ks-hud-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 15;
+  pointer-events: none;
+  max-width: calc(100% - 32px);
 }
 
-/* Stored Personal Bests Footer */
-.ks-bests {
+.ks-instruction-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--family-white);
+  padding: 9px 18px 9px 10px;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-pill);
+  color: var(--family-navy);
+  font-size: 0.94rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .ks-instruction-pill {
+    white-space: normal;
+    text-align: left;
+    font-size: 0.84rem;
+  }
+}
+
+.ks-blue-action-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  background: var(--family-blue);
+  color: var(--family-white);
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+/* Floating compact Camera PiP (shown only when Camera panel is toggled open) */
+.ks-camera-pip {
+  position: absolute;
+  left: 22px;
+  bottom: 84px;
+  width: min(270px, 42vw);
+  z-index: 16;
+  background: var(--family-white);
+  padding: 8px;
+  border-radius: 26px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ks-camera-pip__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed #cbd5e1;
-  font-size: 0.78rem;
-  color: #475569;
+  gap: 6px;
+  padding: 2px 6px 4px;
 }
 
-.ks-bests strong {
-  color: #0f172a;
-}
-
-.ks-link-btn {
+.ks-camera-pip__select {
+  flex: 1;
   border: none;
-  background: transparent;
-  color: #64748b;
-  font-size: 0.74rem;
+  border-radius: var(--radius-pill);
+  background: var(--family-cream);
+  color: var(--family-navy);
+  font-size: 0.72rem;
   font-weight: 600;
+  padding: 5px 10px;
+}
+
+.ks-camera-pip__btn {
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--family-blue-soft);
+  color: var(--family-blue);
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 5px 10px;
   cursor: pointer;
-  text-decoration: underline;
-  padding: 0;
 }
 
-.ks-link-btn:hover {
-  color: #0f172a;
+/* Set Complete Soft Card */
+.ks-complete-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 249, 240, 0.45);
+  backdrop-filter: blur(8px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  z-index: 25;
 }
 
-@keyframes ks-pop {
-  0% {
-    transform: scale(0.75);
-    opacity: 0;
-  }
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
+.ks-complete-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--family-white);
+  border-radius: var(--radius-banner);
+  padding: 28px;
+  text-align: center;
+  color: var(--family-navy);
+  box-shadow: var(--shadow-soft);
 }
 
-@media (prefers-color-scheme: dark) {
-  .ks-panel {
-    background: #111827;
-    border-color: #1f2937;
-    color: #f8fafc;
-  }
-  .ks-panel-header h2,
-  .ks-metric-value-lg,
-  .ks-stat-val,
-  .ks-bests strong {
-    color: #f8fafc;
-  }
-  .ks-metric-hero,
-  .ks-stat-box {
-    background: #1e293b;
-    border-color: #334155;
-  }
-  .ks-metric-label,
-  .ks-stat-sub,
-  .ks-goniometer__labels,
-  .ks-bests {
-    color: #94a3b8;
-  }
-  .ks-goniometer {
-    background: #334155;
-  }
-  .ks-goniometer__threshold {
-    background: #ffffff;
-  }
-  .ks-kick-dot {
-    background: #334155;
-  }
-  .ks-target-tag {
-    background: rgba(16, 185, 129, 0.16);
-    color: #34d399;
-    border-color: rgba(16, 185, 129, 0.35);
-  }
+.ks-complete-card h2 {
+  margin: 10px 0 6px;
+  font-size: 1.6rem;
+  font-weight: 800;
+  color: var(--family-navy);
+}
+
+.ks-complete-card p {
+  margin: 0 0 18px;
+  font-size: 0.92rem;
+  color: var(--family-navy-muted);
+}
+
+.ks-complete-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.ks-complete-stat {
+  background: var(--family-cream);
+  border-radius: 18px;
+  padding: 12px 8px;
+}
+
+.ks-complete-stat span {
+  display: block;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--family-navy-muted);
+}
+
+.ks-complete-stat strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 1.2rem;
+  font-weight: 800;
+  color: var(--family-orange);
+}
+
+.ks-complete-actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ks-btn-cream {
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--family-cream);
+  color: var(--family-navy);
+  font-size: 0.92rem;
+  font-weight: 700;
+  padding: 13px 22px;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(27, 42, 65, 0.08);
+}
+
+.ks-btn-orange {
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--family-orange);
+  color: var(--family-white);
+  font-size: 0.92rem;
+  font-weight: 800;
+  padding: 13px 24px;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 3px var(--family-gold),
+    var(--shadow-orange-cta);
 }

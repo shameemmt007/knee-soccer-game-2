@@ -1,47 +1,26 @@
-:root {
-  --text: #475569;
-  --text-h: #0f172a;
-  --bg: #f1f5f9;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --primary: #10b981;
-  --clinical-green: #10b981;
-  --clinical-amber: #f59e0b;
-  --radius-sm: 8px;
-  --radius-md: 14px;
-  --shadow-md: 0 10px 25px rgba(15, 23, 42, 0.14);
-
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 16px/145% var(--sans);
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #94a3b8;
-    --text-h: #f8fafc;
-    --bg: #020617;
-    --border: #1e293b;
-    --border-strong: #334155;
-  }
-}
+@import './theme/familyTheme.css';
 
 * {
   box-sizing: border-box;
+  font-family: var(--family-font);
 }
 
+html,
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--text);
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--family-font);
+  color: var(--family-navy);
+  background: linear-gradient(
+    180deg,
+    var(--family-sky-top) 0%,
+    var(--family-sky-peach) 55%,
+    var(--family-sky-cream) 100%
+  );
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 #root {
@@ -54,4 +33,12 @@ body {
 main {
   flex: 1;
   width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+button,
+input,
+select {
+  font-family: var(--family-font);
 }

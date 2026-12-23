@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCamera } from '../hooks/useCamera';
 import { useTracker } from '../hooks/useTracker';
 import { describeCameraError } from '../services/camera/errorMessages';
+import type { OverlayStyle } from '../services/tracking/drawing';
 import type { TrackingFrame } from '../services/tracking/types';
+import { FAMILY_THEME } from '../theme/familyTheme';
 import {
   createKinematicsState,
   evaluateKneeKinematics,
@@ -11,12 +13,10 @@ import {
 } from '../utils/kneeAngle';
 import { soccerAudio } from '../utils/soccerAudio';
 import {
-  clearStoredTelemetry,
   loadStoredTelemetry,
   recordKickToStorage,
   recordSetAccuracyToStorage,
   updatePeakTelemetryInStorage,
-  type StoredKneeSoccerStats,
 } from '../utils/storage';
 import { CameraBusy, CameraErrorOverlay, CameraPermissionPrompt } from './camera/CameraOverlays';
 import { CameraPill, CameraView } from './camera/CameraView';
@@ -24,14 +24,51 @@ import './KneeSoccerModule.css';
 
 type TargetCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 type KickPhase = 'waiting_flex' | 'ready' | 'extending' | 'flight' | 'set_complete';
-type KickOutcome = 'goal' | 'miss';
+type SensitivityMode = 'ultra-gentle' | 'calm' | 'responsive';
+type ScreenView = 'start' | 'playing';
 
 const CORNERS: readonly TargetCorner[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
-const TARGET_EXTENSION_DEG = 160;
-const FLEX_READY_THRESHOLD_DEG = 122;
-const EXTENDING_START_DEG = 128;
 const SET_SIZE = 10;
 const POINTS_PER_GOAL = 100;
+
+interface SensitivityConfig {
+  label: string;
+  targetAngleDeg: number;
+  flexReadyDeg: number;
+  extendStartDeg: number;
+  flightDurationBaseMs: number;
+}
+
+const SENSITIVITY_CONFIGS: Record<SensitivityMode, SensitivityConfig> = {
+  'ultra-gentle': {
+    label: 'Ultra Gentle',
+    targetAngleDeg: 150,
+    flexReadyDeg: 126,
+    extendStartDeg: 130,
+    flightDurationBaseMs: 980,
+  },
+  calm: {
+    label: 'Calm',
+    targetAngleDeg: 160,
+    flexReadyDeg: 122,
+    extendStartDeg: 128,
+    flightDurationBaseMs: 820,
+  },
+  responsive: {
+    label: 'Responsive',
+    targetAngleDeg: 165,
+    flexReadyDeg: 118,
+    extendStartDeg: 125,
+    flightDurationBaseMs: 660,
+  },
+};
+
+const FAMILY_SKELETON_STYLE: OverlayStyle = {
+  line: 'rgba(30, 136, 229, 0.92)',
+  point: '#FFFFFF',
+  lineWidth: 3,
+  pointRadius: 4,
+};
 
 interface BallFlight {
   active: boolean;
@@ -50,7 +87,7 @@ interface BallFlight {
   resolved: boolean;
 }
 
-interface ConfettiParticle {
+interface SparkleParticle {
   x: number;
   y: number;
   vx: number;
@@ -63,11 +100,14 @@ interface ConfettiParticle {
   maxLife: number;
 }
 
-interface BannerState {
-  kind: 'goal' | 'miss';
-  title: string;
-  subtitle: string;
-  expiresAt: number;
+interface ScorePopup {
+  x: number;
+  y: number;
+  text: string;
+  subtext?: string;
+  color: string;
+  life: number;
+  maxLife: number;
 }
 
 interface KickEngineState {
@@ -75,26 +115,23 @@ interface KickEngineState {
   peakAngleInAttempt: number;
   peakSpeedInAttempt: number;
   activeCorner: TargetCorner;
-  lastImpactAt: number;
   netRippleUntil: number;
   hitCornerFlash: { corner: TargetCorner; until: number } | null;
+  lastMissNoteUntil: number;
 }
 
-interface TelemetryUiState {
+interface HudUiState {
   angleDeg: number;
-  footSpeedMs: number;
-  lastKickSpeedMs: number;
   phase: KickPhase;
   activeCorner: TargetCorner;
   kicksCompleted: number;
   goalsScored: number;
-  kickResults: KickOutcome[];
   score: number;
   peakSessionRomDeg: number;
   peakSessionSpeedMs: number;
   poseDetected: boolean;
   activeLegLabel: string;
-  banner: BannerState | null;
+  gentleNoteActive: boolean;
 }
 
 function pickNextCorner(prev: TargetCorner): TargetCorner {
@@ -102,21 +139,40 @@ function pickNextCorner(prev: TargetCorner): TargetCorner {
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
-function cornerLabel(corner: TargetCorner): string {
-  switch (corner) {
-    case 'top-left':
-      return 'Top Left';
-    case 'top-right':
-      return 'Top Right';
-    case 'bottom-left':
-      return 'Bottom Left';
-    case 'bottom-right':
-      return 'Bottom Right';
-  }
+/** Draws a soft painted low-poly cloud cluster along the edges of the sky. */
+function drawPaintedCloud(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  scale: number,
+): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  // Soft shadow base
+  ctx.fillStyle = FAMILY_THEME.paintedBackground.cloudShadow;
+  ctx.beginPath();
+  ctx.arc(-44, 10, 34, 0, Math.PI * 2);
+  ctx.arc(0, 4, 44, 0, Math.PI * 2);
+  ctx.arc(48, 12, 32, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bright soft cloud puffs
+  ctx.fillStyle = FAMILY_THEME.paintedBackground.cloudMain;
+  ctx.beginPath();
+  ctx.arc(-46, 2, 34, 0, Math.PI * 2);
+  ctx.arc(-8, -12, 44, 0, Math.PI * 2);
+  ctx.arc(36, -4, 36, 0, Math.PI * 2);
+  ctx.arc(62, 10, 24, 0, Math.PI * 2);
+  ctx.arc(-72, 12, 22, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
 }
 
-/** Draws a crisp 2D soccer ball with pentagon patches. */
-function drawSoccerBall(
+/** Draws a low-poly flat-shaded soccer ball using blue, navy, and white polygons. */
+function drawLowPolySoccerBall(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -126,57 +182,74 @@ function drawSoccerBall(
   ctx.save();
   ctx.translate(x, y);
 
-  // Outer ball sphere
+  // Base white polygon sphere
   ctx.beginPath();
-  ctx.arc(0, 0, radius, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
+  const sides = 12;
+  for (let i = 0; i < sides; i++) {
+    const a = (i * Math.PI * 2) / sides;
+    const px = Math.cos(a) * radius;
+    const py = Math.sin(a) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = FAMILY_THEME.objects.ballWhite;
   ctx.fill();
-  ctx.lineWidth = Math.max(1.8, radius * 0.1);
-  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(1.5, radius * 0.08);
+  ctx.strokeStyle = FAMILY_THEME.objects.ballFacetNavy;
   ctx.stroke();
 
-  // Clip inner rotating patches
-  ctx.beginPath();
-  ctx.arc(0, 0, radius - 0.5, 0, Math.PI * 2);
+  ctx.save();
   ctx.clip();
-
   ctx.rotate(rotation);
-  ctx.fillStyle = '#1e293b';
 
-  // Center pentagon
+  // Soft lower-right facet shadow
+  ctx.fillStyle = FAMILY_THEME.objects.ballShade;
+  ctx.beginPath();
+  ctx.moveTo(-radius, radius * 0.25);
+  ctx.lineTo(radius, -radius * 0.25);
+  ctx.lineTo(radius, radius);
+  ctx.lineTo(-radius, radius);
+  ctx.closePath();
+  ctx.fill();
+
+  // Center pentagon in family blue/navy
+  ctx.fillStyle = FAMILY_THEME.objects.ballFacetNavy;
   ctx.beginPath();
   for (let i = 0; i < 5; i++) {
     const a = (i * 2 * Math.PI) / 5 - Math.PI / 2;
-    const px = Math.cos(a) * radius * 0.36;
-    const py = Math.sin(a) * radius * 0.36;
+    const px = Math.cos(a) * radius * 0.34;
+    const py = Math.sin(a) * radius * 0.34;
     if (i === 0) ctx.moveTo(px, py);
     else ctx.lineTo(px, py);
   }
   ctx.closePath();
   ctx.fill();
 
-  // Outer perimeter patches
+  // Outer blue facets
+  ctx.fillStyle = FAMILY_THEME.objects.ballFacetBlue;
   for (let i = 0; i < 5; i++) {
     const a = (i * 2 * Math.PI) / 5 - Math.PI / 2;
-    const cx = Math.cos(a) * radius * 0.86;
-    const cy = Math.sin(a) * radius * 0.86;
+    const cx = Math.cos(a) * radius * 0.85;
+    const cy = Math.sin(a) * radius * 0.85;
     ctx.beginPath();
-    ctx.arc(cx, cy, radius * 0.25, 0, Math.PI * 2);
+    for (let k = 0; k < 5; k++) {
+      const ka = a + (k * 2 * Math.PI) / 5;
+      const px = cx + Math.cos(ka) * radius * 0.24;
+      const py = cy + Math.sin(ka) * radius * 0.24;
+      if (k === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
     ctx.fill();
   }
 
-  // Subtle shading crescent
-  ctx.beginPath();
-  ctx.arc(-radius * 0.22, -radius * 0.22, radius * 1.05, 0, Math.PI * 2);
-  ctx.strokeStyle = 'rgba(15, 23, 42, 0.12)';
-  ctx.lineWidth = radius * 0.25;
-  ctx.stroke();
-
+  ctx.restore();
   ctx.restore();
 }
 
-/** Draws one corner bullseye target inside the soccer goal. */
-function drawBullseye(
+/** Draws a gold/orange low-poly corner target with a soft glow and thin outer ring. */
+function drawGoldTarget(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -188,72 +261,65 @@ function drawBullseye(
   ctx.save();
 
   if (isActive) {
-    const pulse = 1 + Math.sin(now * 0.008) * 0.1;
+    const pulse = 1 + Math.sin(now * 0.004) * 0.08;
+    const glow = ctx.createRadialGradient(x, y, radius * 0.3, x, y, radius * 1.85 * pulse);
+    glow.addColorStop(0, 'rgba(255, 193, 7, 0.45)');
+    glow.addColorStop(1, 'rgba(255, 193, 7, 0)');
+    ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(x, y, radius * 1.38 * pulse, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(250, 204, 21, 0.26)';
+    ctx.arc(x, y, radius * 1.85 * pulse, 0, Math.PI * 2);
     ctx.fill();
 
+    // Thin outer gold ring
     ctx.beginPath();
-    ctx.arc(x, y, radius * 1.15 * pulse, 0, Math.PI * 2);
-    ctx.strokeStyle = '#fde047';
+    ctx.arc(x, y, radius * 1.24 * pulse, 0, Math.PI * 2);
+    ctx.strokeStyle = FAMILY_THEME.objects.targetGold;
     ctx.lineWidth = 2.5;
     ctx.stroke();
   }
 
   if (isFlashing) {
     ctx.beginPath();
-    ctx.arc(x, y, radius * 1.75, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(16, 185, 129, 0.45)';
+    ctx.arc(x, y, radius * 1.7, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 193, 7, 0.32)';
     ctx.fill();
   }
 
-  const alpha = isActive ? 1 : 0.42;
-  ctx.globalAlpha = alpha;
+  ctx.globalAlpha = isActive ? 1 : 0.45;
 
-  // Outer red ring
+  // Low-poly octagon outer orange target
   ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.fillStyle = isFlashing ? '#10b981' : '#ef4444';
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI * 2) / 8 + Math.PI / 8;
+    const px = x + Math.cos(a) * radius;
+    const py = y + Math.sin(a) * radius;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = FAMILY_THEME.objects.targetOrange;
   ctx.fill();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = '#ffffff';
+  ctx.strokeStyle = FAMILY_THEME.objects.targetCream;
   ctx.stroke();
 
-  // Middle white ring
+  // Middle cream ring
   ctx.beginPath();
-  ctx.arc(x, y, radius * 0.66, 0, Math.PI * 2);
-  ctx.fillStyle = '#ffffff';
+  ctx.arc(x, y, radius * 0.68, 0, Math.PI * 2);
+  ctx.fillStyle = FAMILY_THEME.objects.targetCream;
   ctx.fill();
 
-  // Inner bullseye dot
+  // Inner gold jewel
   ctx.beginPath();
-  ctx.arc(x, y, radius * 0.34, 0, Math.PI * 2);
-  ctx.fillStyle = isFlashing ? '#047857' : '#dc2626';
+  ctx.arc(x, y, radius * 0.38, 0, Math.PI * 2);
+  ctx.fillStyle = FAMILY_THEME.objects.targetGold;
   ctx.fill();
-
-  if (isActive) {
-    // Rotating reticle ticks
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(now * 0.0018);
-    ctx.strokeStyle = '#fef08a';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2;
-      ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * (radius * 1.05), Math.sin(a) * (radius * 1.05));
-      ctx.lineTo(Math.cos(a) * (radius * 1.32), Math.sin(a) * (radius * 1.32));
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
 
   ctx.restore();
 }
 
-/** Draws the virtual lower-leg & soccer cleat at the bottom-center spot driven by live knee angle. */
-function drawVirtualKickingFoot(
+/** Draws the low-poly blue & white player leg/cleat at the foreground spot. */
+function drawLowPolyPlayerFoot(
   ctx: CanvasRenderingContext2D,
   ballX: number,
   ballY: number,
@@ -263,66 +329,85 @@ function drawVirtualKickingFoot(
   h: number,
 ): void {
   const clamped = Math.max(85, Math.min(180, kneeAngleDeg));
-  const progress = (clamped - 90) / 90; // 0 = 90 deg flexed, 1 = 180 deg extended
+  const progress = (clamped - 90) / 90;
 
-  // Swing foot from cocked behind/below (-38px, +42px) through the ball (+8px, -22px)
-  const kneePivotX = ballX - w * 0.085;
-  const kneePivotY = ballY + h * 0.02;
+  const kneePivotX = ballX - w * 0.08;
+  const kneePivotY = ballY + h * 0.01;
 
-  const swingAngle = (1 - progress) * 0.95 - 0.18; // radians
+  const swingAngle = (1 - progress) * 0.9 - 0.16;
   const shinLen = Math.min(w, h) * 0.16;
-  const footX = kneePivotX + Math.sin(swingAngle + 0.55) * shinLen * 0.55 + progress * w * 0.055;
-  const footY = kneePivotY + Math.cos(swingAngle) * shinLen * 0.52 - progress * h * 0.055;
+  const footX = kneePivotX + Math.sin(swingAngle + 0.55) * shinLen * 0.55 + progress * w * 0.05;
+  const footY = kneePivotY + Math.cos(swingAngle) * shinLen * 0.52 - progress * h * 0.05;
 
   ctx.save();
 
-  // Shin / leg segment
-  ctx.lineCap = 'round';
-  ctx.lineWidth = Math.max(12, w * 0.018);
-  ctx.strokeStyle = '#1e293b';
+  // Soft ground shadow under player leg
   ctx.beginPath();
-  ctx.moveTo(kneePivotX - w * 0.03, kneePivotY + h * 0.12);
+  ctx.ellipse(kneePivotX + w * 0.02, ballY + h * 0.055, w * 0.055, h * 0.016, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(27, 42, 65, 0.12)';
+  ctx.fill();
+
+  // Thigh & shin in bright blue and white low-poly facets
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(14, w * 0.017);
+  ctx.strokeStyle = FAMILY_THEME.objects.playerBlue;
+  ctx.beginPath();
+  ctx.moveTo(kneePivotX - w * 0.028, kneePivotY + h * 0.11);
   ctx.lineTo(kneePivotX, kneePivotY);
-  ctx.lineTo(footX, footY);
   ctx.stroke();
 
-  ctx.lineWidth = Math.max(8, w * 0.012);
-  ctx.strokeStyle = isTargetReached ? '#10b981' : '#38bdf8';
+  ctx.lineWidth = Math.max(10, w * 0.013);
+  ctx.strokeStyle = FAMILY_THEME.objects.playerWhite;
   ctx.beginPath();
   ctx.moveTo(kneePivotX, kneePivotY);
   ctx.lineTo(footX, footY);
   ctx.stroke();
 
-  // Knee joint marker
+  // Knee cap joint in light blue & white
   ctx.beginPath();
-  ctx.arc(kneePivotX, kneePivotY, Math.max(6, w * 0.009), 0, Math.PI * 2);
-  ctx.fillStyle = '#f8fafc';
+  ctx.arc(kneePivotX, kneePivotY, Math.max(7, w * 0.01), 0, Math.PI * 2);
+  ctx.fillStyle = isTargetReached
+    ? FAMILY_THEME.objects.targetGold
+    : FAMILY_THEME.objects.playerBlueLight;
   ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = FAMILY_THEME.objects.playerWhite;
   ctx.stroke();
 
-  // Flat arcade soccer cleat
+  // Low-poly blue & white cleat
   ctx.translate(footX, footY);
-  ctx.rotate(-0.25 + progress * 0.45);
-  const shoeW = Math.max(30, w * 0.044);
-  const shoeH = Math.max(15, w * 0.022);
+  ctx.rotate(-0.22 + progress * 0.4);
+  const shoeW = Math.max(32, w * 0.042);
+  const shoeH = Math.max(16, w * 0.022);
+
   ctx.beginPath();
-  ctx.roundRect(-shoeW * 0.25, -shoeH * 0.5, shoeW, shoeH, 6);
-  ctx.fillStyle = isTargetReached ? '#10b981' : '#f59e0b';
+  ctx.moveTo(-shoeW * 0.25, -shoeH * 0.45);
+  ctx.lineTo(shoeW * 0.52, -shoeH * 0.35);
+  ctx.lineTo(shoeW * 0.72, shoeH * 0.15);
+  ctx.lineTo(shoeW * 0.6, shoeH * 0.48);
+  ctx.lineTo(-shoeW * 0.28, shoeH * 0.48);
+  ctx.closePath();
+  ctx.fillStyle = FAMILY_THEME.objects.playerBlue;
   ctx.fill();
   ctx.lineWidth = 2;
-  ctx.strokeStyle = '#0f172a';
+  ctx.strokeStyle = FAMILY_THEME.objects.playerWhite;
   ctx.stroke();
 
-  // Cleat stripe
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(shoeW * 0.15, -shoeH * 0.35, shoeW * 0.14, shoeH * 0.7);
+  // White cleat stripe
+  ctx.fillStyle = FAMILY_THEME.objects.playerWhite;
+  ctx.beginPath();
+  ctx.moveTo(shoeW * 0.05, -shoeH * 0.35);
+  ctx.lineTo(shoeW * 0.24, -shoeH * 0.32);
+  ctx.lineTo(shoeW * 0.18, shoeH * 0.42);
+  ctx.lineTo(-shoeW * 0.02, shoeH * 0.42);
+  ctx.closePath();
+  ctx.fill();
 
   ctx.restore();
 }
 
-/** Highlights the tracked hip->knee->ankle->foot angle right on the mirrored camera canvas. */
+/** Highlights the tracked leg vector and knee angle gently on the mirrored camera canvas. */
 function drawCameraLegGoniometer(
   ctx: CanvasRenderingContext2D,
   kinematics: LegKinematics,
@@ -339,13 +424,13 @@ function drawCameraLegGoniometer(
   const fy = kinematics.foot.y * height;
 
   const reached = kinematics.angleDeg >= targetDeg;
-  const color = reached ? '#10b981' : '#f59e0b';
+  const color = reached ? FAMILY_THEME.colors.gold : FAMILY_THEME.colors.blue;
 
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = color;
-  ctx.lineWidth = 6;
+  ctx.lineWidth = 5;
   ctx.beginPath();
   ctx.moveTo(hx, hy);
   ctx.lineTo(kx, ky);
@@ -353,37 +438,49 @@ function drawCameraLegGoniometer(
   ctx.lineTo(fx, fy);
   ctx.stroke();
 
-  // Angle arc at the knee
-  const a1 = Math.atan2(hy - ky, hx - kx);
-  const a2 = Math.atan2(ay - ky, ax - kx);
-  let diff = a2 - a1;
-  while (diff > Math.PI) diff -= Math.PI * 2;
-  while (diff < -Math.PI) diff += Math.PI * 2;
-
-  ctx.beginPath();
-  ctx.arc(kx, ky, 28, a1, a1 + diff, diff < 0);
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  // Angle pill label (un-mirror horizontally because camera-view--mirrored scales X by -1)
+  // Angle label (un-mirrored for readable text)
   ctx.save();
-  ctx.translate(kx, ky - 22);
+  ctx.translate(kx, ky - 20);
   ctx.scale(-1, 1);
   const text = `${Math.round(kinematics.angleDeg)}°`;
-  ctx.font = 'bold 16px system-ui, sans-serif';
+  ctx.font = `700 15px ${FAMILY_THEME.fontFamily}`;
   const textW = ctx.measureText(text).width;
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
   ctx.beginPath();
-  ctx.roundRect(-textW / 2 - 8, -12, textW + 16, 24, 6);
+  ctx.roundRect(-textW / 2 - 8, -12, textW + 16, 24, 999);
   ctx.fill();
-  ctx.fillStyle = reached ? '#34d399' : '#fbbf24';
+  ctx.fillStyle = FAMILY_THEME.colors.navy;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, 0, 0);
   ctx.restore();
 
   ctx.restore();
+}
+
+function ModeCardIllustration({ side }: { side: LegSelection }) {
+  return (
+    <svg width="140" height="72" viewBox="0 0 140 72" fill="none" aria-hidden="true">
+      {/* Low-poly meadow arc */}
+      <path d="M12 64 Q70 46 128 64 Z" fill="rgba(255,255,255,0.22)" />
+      {/* Gold target circle */}
+      <circle cx={side === 'left' ? 32 : side === 'right' ? 108 : 70} cy="26" r="14" fill="#F57C00" stroke="#FFF9F0" strokeWidth="2.5" />
+      <circle cx={side === 'left' ? 32 : side === 'right' ? 108 : 70} cy="26" r="7" fill="#FFC107" />
+      {/* Low-poly white & blue soccer ball */}
+      <circle cx="70" cy="48" r="12" fill="#FFFFFF" stroke="#1B2A41" strokeWidth="1.5" />
+      <polygon points="70,42 75,46 73,52 67,52 65,46" fill="#1E88E5" />
+      {/* Direction gentle arc */}
+      {side !== 'auto' && (
+        <path
+          d={side === 'left' ? 'M60 44 Q46 36 38 30' : 'M80 44 Q94 36 102 30'}
+          stroke="#FFE082"
+          strokeWidth="2.5"
+          strokeDasharray="4 4"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
 }
 
 export function KneeSoccerModule() {
@@ -393,63 +490,59 @@ export function KneeSoccerModule() {
 
   const camera = useCamera(videoRef);
 
+  const [screen, setScreen] = useState<ScreenView>('start');
+  const screenRef = useRef<ScreenView>('start');
+
   const [legSelection, setLegSelection] = useState<LegSelection>('auto');
   const legSelectionRef = useRef<LegSelection>('auto');
 
+  const [sensitivity, setSensitivity] = useState<SensitivityMode>('calm');
+  const sensitivityRef = useRef<SensitivityMode>('calm');
+
   const [muted, setMuted] = useState(false);
-  const [demoMode, setDemoMode] = useState(false);
-  const [demoAngle, setDemoAngle] = useState(92);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
-  const [storedStats, setStoredStats] = useState<StoredKneeSoccerStats>(() => loadStoredTelemetry());
-
-  const [ui, setUi] = useState<TelemetryUiState>({
+  const [hud, setHud] = useState<HudUiState>({
     angleDeg: 92,
-    footSpeedMs: 0,
-    lastKickSpeedMs: 0,
     phase: 'ready',
     activeCorner: 'top-right',
     kicksCompleted: 0,
     goalsScored: 0,
-    kickResults: [],
     score: 0,
     peakSessionRomDeg: 0,
     peakSessionSpeedMs: 0,
     poseDetected: false,
     activeLegLabel: 'Auto',
-    banner: null,
+    gentleNoteActive: false,
   });
 
-  // High-frequency mutable refs for 60fps pitch animation & pose frame loop
   const kinematicsStateRef = useRef(createKinematicsState());
   const engineRef = useRef<KickEngineState>({
     phase: 'ready',
     peakAngleInAttempt: 92,
     peakSpeedInAttempt: 0,
     activeCorner: 'top-right',
-    lastImpactAt: 0,
     netRippleUntil: 0,
     hitCornerFlash: null,
+    lastMissNoteUntil: 0,
   });
 
   const liveMetricsRef = useRef({
     angleDeg: 92,
     footSpeedMs: 0,
-    lastKickSpeedMs: 0,
     kicksCompleted: 0,
     goalsScored: 0,
-    kickResults: [] as KickOutcome[],
     score: 0,
     peakSessionRomDeg: 0,
     peakSessionSpeedMs: 0,
     poseDetected: false,
     activeLegLabel: 'Auto',
-    banner: null as BannerState | null,
   });
 
   const flightRef = useRef<BallFlight>({
     active: false,
     startTime: 0,
-    durationMs: 520,
+    durationMs: 820,
     fromX: 0,
     fromY: 0,
     ctrlX: 0,
@@ -458,48 +551,48 @@ export function KneeSoccerModule() {
     toY: 0,
     isGoal: true,
     corner: 'top-right',
-    kickAngleDeg: 165,
-    kickSpeedMs: 2.1,
+    kickAngleDeg: 162,
+    kickSpeedMs: 1.8,
     resolved: false,
   });
 
-  const confettiRef = useRef<ConfettiParticle[]>([]);
-  const lastUiSyncRef = useRef<number>(0);
+  const sparklesRef = useRef<SparkleParticle[]>([]);
+  const popupsRef = useRef<ScorePopup[]>([]);
+  const lastUiSyncRef = useRef(0);
 
-  const syncUiNow = useCallback(() => {
+  const syncHudNow = useCallback(() => {
     const m = liveMetricsRef.current;
     const e = engineRef.current;
-    setUi({
+    const now = performance.now();
+    setHud({
       angleDeg: Math.round(m.angleDeg),
-      footSpeedMs: Number(m.footSpeedMs.toFixed(1)),
-      lastKickSpeedMs: Number(m.lastKickSpeedMs.toFixed(1)),
       phase: e.phase,
       activeCorner: e.activeCorner,
       kicksCompleted: m.kicksCompleted,
       goalsScored: m.goalsScored,
-      kickResults: [...m.kickResults],
       score: m.score,
       peakSessionRomDeg: Math.round(m.peakSessionRomDeg),
       peakSessionSpeedMs: Number(m.peakSessionSpeedMs.toFixed(1)),
       poseDetected: m.poseDetected,
       activeLegLabel: m.activeLegLabel,
-      banner: m.banner,
+      gentleNoteActive: e.lastMissNoteUntil > now,
     });
   }, []);
 
   const launchBall = useCallback(
     (isGoal: boolean, kickAngleDeg: number, kickSpeedMs: number) => {
       const canvas = pitchCanvasRef.current;
-      const w = canvas?.clientWidth || 720;
-      const h = canvas?.clientHeight || 470;
+      const w = canvas?.clientWidth || 1000;
+      const h = canvas?.clientHeight || 660;
       const e = engineRef.current;
+      const cfg = SENSITIVITY_CONFIGS[sensitivityRef.current];
 
-      const goalW = w * 0.64;
-      const goalH = h * 0.34;
+      const goalW = Math.min(w * 0.56, 560);
+      const goalH = h * 0.30;
       const goalLeft = (w - goalW) / 2;
-      const goalTop = h * 0.14;
-      const padX = goalW * 0.11;
-      const padY = goalH * 0.2;
+      const goalTop = h * 0.24;
+      const padX = goalW * 0.13;
+      const padY = goalH * 0.24;
 
       const cornerCoords: Record<TargetCorner, { x: number; y: number }> = {
         'top-left': { x: goalLeft + padX, y: goalTop + padY },
@@ -509,25 +602,25 @@ export function KneeSoccerModule() {
       };
 
       const target = cornerCoords[e.activeCorner];
-      const missOffsetX = e.activeCorner.includes('left') ? -goalW * 0.13 : goalW * 0.13;
-      const missOffsetY = e.activeCorner.includes('top') ? -goalH * 0.16 : 0;
+      const missOffsetX = e.activeCorner.includes('left') ? -goalW * 0.11 : goalW * 0.11;
+      const missOffsetY = e.activeCorner.includes('top') ? -goalH * 0.12 : 0;
 
       const toX = isGoal ? target.x : target.x + missOffsetX;
       const toY = isGoal ? target.y : target.y + missOffsetY;
       const fromX = w * 0.5;
-      const fromY = h * 0.83;
+      const fromY = h * 0.77;
 
-      const effectiveSpeed = Math.max(1.1, Math.min(4.5, kickSpeedMs));
-      const durationMs = Math.round(620 - (effectiveSpeed - 1.1) * 75);
+      const effectiveSpeed = Math.max(1.0, Math.min(3.8, kickSpeedMs));
+      const durationMs = Math.max(520, cfg.flightDurationBaseMs - (effectiveSpeed - 1.0) * 65);
 
       flightRef.current = {
         active: true,
         startTime: performance.now(),
-        durationMs: Math.max(340, durationMs),
+        durationMs,
         fromX,
         fromY,
-        ctrlX: (fromX + toX) / 2 + (toX < fromX ? -w * 0.05 : w * 0.05),
-        ctrlY: Math.min(fromY, toY) - h * 0.14,
+        ctrlX: (fromX + toX) / 2 + (toX < fromX ? -w * 0.035 : w * 0.035),
+        ctrlY: Math.min(fromY, toY) - h * 0.11,
         toX,
         toY,
         isGoal,
@@ -538,22 +631,24 @@ export function KneeSoccerModule() {
       };
 
       e.phase = 'flight';
-      liveMetricsRef.current.lastKickSpeedMs = effectiveSpeed;
       liveMetricsRef.current.peakSessionSpeedMs = Math.max(
         liveMetricsRef.current.peakSessionSpeedMs,
         effectiveSpeed,
       );
 
       soccerAudio.playKick();
-      syncUiNow();
+      syncHudNow();
     },
-    [syncUiNow],
+    [syncHudNow],
   );
 
   const processAngleSample = useCallback(
-    (angleDeg: number, footSpeedMs: number, timestampMs: number) => {
+    (angleDeg: number, footSpeedMs: number) => {
+      if (screenRef.current !== 'playing') return;
+
       const m = liveMetricsRef.current;
       const e = engineRef.current;
+      const cfg = SENSITIVITY_CONFIGS[sensitivityRef.current];
 
       m.angleDeg = angleDeg;
       m.footSpeedMs = footSpeedMs;
@@ -562,17 +657,12 @@ export function KneeSoccerModule() {
         m.peakSessionSpeedMs = Math.max(m.peakSessionSpeedMs, footSpeedMs);
       }
 
-      // Expire transient banner
-      if (m.banner && timestampMs > m.banner.expiresAt) {
-        m.banner = null;
-      }
-
       if (e.phase === 'set_complete' || e.phase === 'flight') {
         return;
       }
 
       if (e.phase === 'waiting_flex') {
-        if (angleDeg <= FLEX_READY_THRESHOLD_DEG) {
+        if (angleDeg <= cfg.flexReadyDeg) {
           e.phase = 'ready';
           e.peakAngleInAttempt = angleDeg;
           e.peakSpeedInAttempt = 0;
@@ -581,7 +671,7 @@ export function KneeSoccerModule() {
       }
 
       if (e.phase === 'ready') {
-        if (angleDeg >= EXTENDING_START_DEG) {
+        if (angleDeg >= cfg.extendStartDeg) {
           e.phase = 'extending';
           e.peakAngleInAttempt = angleDeg;
           e.peakSpeedInAttempt = footSpeedMs;
@@ -593,13 +683,12 @@ export function KneeSoccerModule() {
         e.peakAngleInAttempt = Math.max(e.peakAngleInAttempt, angleDeg);
         e.peakSpeedInAttempt = Math.max(e.peakSpeedInAttempt, footSpeedMs);
 
-        if (angleDeg >= TARGET_EXTENSION_DEG) {
-          const shotSpeed = Math.max(1.6, e.peakSpeedInAttempt);
+        if (angleDeg >= cfg.targetAngleDeg) {
+          const shotSpeed = Math.max(1.5, e.peakSpeedInAttempt);
           launchBall(true, Math.round(e.peakAngleInAttempt), shotSpeed);
           return;
         }
 
-        // Patient flexed back down >= 12 deg after reaching at least 135 deg without hitting 160 deg
         if (e.peakAngleInAttempt >= 135 && angleDeg <= e.peakAngleInAttempt - 12) {
           const shotSpeed = Math.max(1.1, e.peakSpeedInAttempt);
           launchBall(false, Math.round(e.peakAngleInAttempt), shotSpeed);
@@ -628,23 +717,17 @@ export function KneeSoccerModule() {
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext('2d');
         if (ctx) {
-          drawCameraLegGoniometer(ctx, kinematics, TARGET_EXTENSION_DEG);
+          drawCameraLegGoniometer(
+            ctx,
+            kinematics,
+            SENSITIVITY_CONFIGS[sensitivityRef.current].targetAngleDeg,
+          );
         }
 
-        processAngleSample(kinematics.angleDeg, kinematics.footSpeedMs, now);
+        processAngleSample(kinematics.angleDeg, kinematics.footSpeedMs);
 
-        // Persist peak ROM & velocity smoothly when new personal highs are observed
         if (kinematics.angleDeg >= 120 || kinematics.footSpeedMs >= 0.8) {
-          const updated = updatePeakTelemetryInStorage(
-            kinematics.angleDeg,
-            kinematics.footSpeedMs,
-          );
-          setStoredStats((prev) =>
-            updated.peakRomDeg !== prev.peakRomDeg ||
-            updated.peakKickVelocityMs !== prev.peakKickVelocityMs
-              ? updated
-              : prev,
-          );
+          updatePeakTelemetryInStorage(kinematics.angleDeg, kinematics.footSpeedMs);
         }
       } else {
         liveMetricsRef.current.poseDetected = false;
@@ -652,10 +735,10 @@ export function KneeSoccerModule() {
 
       if (now - lastUiSyncRef.current >= 90) {
         lastUiSyncRef.current = now;
-        syncUiNow();
+        syncHudNow();
       }
     },
-    [processAngleSample, syncUiNow],
+    [processAngleSample, syncHudNow],
   );
 
   const tracker = useTracker({
@@ -664,14 +747,69 @@ export function KneeSoccerModule() {
     canvasRef,
     enabled: camera.status === 'active',
     onFrame: onPoseFrame,
+    overlayStyle: FAMILY_SKELETON_STYLE,
   });
 
-  const handleLegSelection = (sel: LegSelection) => {
-    setLegSelection(sel);
-    legSelectionRef.current = sel;
+  const resetSet = useCallback(
+    (playCue = false) => {
+      const m = liveMetricsRef.current;
+      const e = engineRef.current;
+      const cfg = SENSITIVITY_CONFIGS[sensitivityRef.current];
+      m.kicksCompleted = 0;
+      m.goalsScored = 0;
+      m.score = 0;
+      m.peakSessionRomDeg = 0;
+      m.peakSessionSpeedMs = 0;
+      m.angleDeg = 92;
+      e.phase = m.angleDeg <= cfg.flexReadyDeg ? 'ready' : 'waiting_flex';
+      e.activeCorner = pickNextCorner(e.activeCorner);
+      e.lastMissNoteUntil = 0;
+      flightRef.current.active = false;
+      sparklesRef.current = [];
+      popupsRef.current = [];
+      if (playCue) soccerAudio.playWhistle();
+      syncHudNow();
+    },
+    [syncHudNow],
+  );
+
+  const handleStartGame = () => {
+    screenRef.current = 'playing';
+    setScreen('playing');
+    soccerAudio.startMusic();
+    resetSet(false);
   };
 
-  const handleToggleMute = () => {
+  const handleOpenModeScreen = () => {
+    screenRef.current = 'start';
+    setScreen('start');
+    flightRef.current.active = false;
+    syncHudNow();
+  };
+
+  const handleRecenter = () => {
+    kinematicsStateRef.current = createKinematicsState();
+    const m = liveMetricsRef.current;
+    const e = engineRef.current;
+    if (e.phase !== 'flight' && e.phase !== 'set_complete') {
+      m.angleDeg = 92;
+      e.phase = 'ready';
+      e.lastMissNoteUntil = 0;
+    }
+    syncHudNow();
+  };
+
+  const handleToggleCamera = () => {
+    setCameraOpen((prev) => {
+      const next = !prev;
+      if (next && camera.status === 'idle') {
+        void camera.start();
+      }
+      return next;
+    });
+  };
+
+  const handleToggleSound = () => {
     setMuted((prev) => {
       const next = !prev;
       soccerAudio.setMuted(next);
@@ -679,56 +817,59 @@ export function KneeSoccerModule() {
     });
   };
 
-  const handleDemoAngleChange = (nextAngle: number) => {
-    const prevAngle = liveMetricsRef.current.angleDeg;
-    const speedEst = Math.min(3.6, Math.max(0.4, Math.abs(nextAngle - prevAngle) * 0.08 + 1.4));
-    setDemoAngle(nextAngle);
-    processAngleSample(nextAngle, speedEst, performance.now());
-    syncUiNow();
+  const handleSelectLeg = (sel: LegSelection) => {
+    setLegSelection(sel);
+    legSelectionRef.current = sel;
   };
 
-  const triggerSimulatedKick = useCallback(
-    (isGoal: boolean) => {
-      const e = engineRef.current;
-      if (e.phase === 'flight' || e.phase === 'set_complete') return;
-      const angle = isGoal ? 168 + Math.round(Math.random() * 8) : 146 + Math.round(Math.random() * 8);
-      const speed = isGoal ? 2.1 + Math.random() * 0.9 : 1.3 + Math.random() * 0.4;
-      setDemoAngle(angle);
-      liveMetricsRef.current.angleDeg = angle;
-      liveMetricsRef.current.footSpeedMs = speed;
-      liveMetricsRef.current.peakSessionRomDeg = Math.max(
-        liveMetricsRef.current.peakSessionRomDeg,
-        angle,
-      );
-      launchBall(isGoal, angle, speed);
-    },
-    [launchBall],
-  );
+  const handleSelectSensitivity = (mode: SensitivityMode) => {
+    setSensitivity(mode);
+    sensitivityRef.current = mode;
+  };
 
-  const handleResetSet = useCallback(() => {
-    const m = liveMetricsRef.current;
+  /** Allows gentle manual kick via pitch click or Spacebar when practising without camera. */
+  const triggerGentlePracticeKick = useCallback(() => {
+    if (screenRef.current !== 'playing') return;
     const e = engineRef.current;
-    m.kicksCompleted = 0;
-    m.goalsScored = 0;
-    m.kickResults = [];
-    m.score = 0;
-    m.lastKickSpeedMs = 0;
-    m.peakSessionRomDeg = 0;
-    m.peakSessionSpeedMs = 0;
-    m.banner = null;
-    e.phase = m.angleDeg <= FLEX_READY_THRESHOLD_DEG ? 'ready' : 'waiting_flex';
-    e.activeCorner = pickNextCorner(e.activeCorner);
-    flightRef.current.active = false;
-    confettiRef.current = [];
-    soccerAudio.playWhistle();
-    syncUiNow();
-  }, [syncUiNow]);
+    if (e.phase === 'flight' || e.phase === 'set_complete') return;
 
-  const handleClearStoredBests = () => {
-    setStoredStats(clearStoredTelemetry());
-  };
+    const cfg = SENSITIVITY_CONFIGS[sensitivityRef.current];
+    const angle = cfg.targetAngleDeg + 6;
+    const speed = 1.9;
+    liveMetricsRef.current.angleDeg = angle;
+    liveMetricsRef.current.peakSessionRomDeg = Math.max(
+      liveMetricsRef.current.peakSessionRomDeg,
+      angle,
+    );
+    launchBall(true, angle, speed);
 
-  // Main 60fps 2D Soccer Pitch & Physics Animation Loop
+    // Gently return virtual foot back toward ready angle after kick
+    window.setTimeout(() => {
+      if (engineRef.current.phase !== 'flight') {
+        liveMetricsRef.current.angleDeg = 92;
+        if (engineRef.current.phase === 'waiting_flex') {
+          engineRef.current.phase = 'ready';
+        }
+        syncHudNow();
+      }
+    }, 850);
+  }, [launchBall, syncHudNow]);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.code === 'Space' && screenRef.current === 'playing') {
+        ev.preventDefault();
+        triggerGentlePracticeKick();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      soccerAudio.stopMusic();
+    };
+  }, [triggerGentlePracticeKick]);
+
+  // Main calm 60fps painted world + low-poly soccer pitch animation loop
   useEffect(() => {
     const canvas = pitchCanvasRef.current;
     if (!canvas) return;
@@ -740,8 +881,8 @@ export function KneeSoccerModule() {
 
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const cw = canvas.clientWidth || 720;
-      const ch = canvas.clientHeight || 470;
+      const cw = canvas.clientWidth || window.innerWidth;
+      const ch = canvas.clientHeight || window.innerHeight;
       if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
         canvas.width = Math.round(cw * dpr);
         canvas.height = Math.round(ch * dpr);
@@ -752,22 +893,26 @@ export function KneeSoccerModule() {
     observer.observe(canvas);
     resize();
 
-    const spawnConfetti = (cx: number, cy: number) => {
-      const palette = ['#fbbf24', '#10b981', '#38bdf8', '#f43f5e', '#ffffff', '#a855f7'];
-      for (let i = 0; i < 65; i++) {
-        const angle = -Math.PI / 2 + (Math.random() - 0.5) * 2.5;
-        const spd = 180 + Math.random() * 340;
-        confettiRef.current.push({
+    const spawnSparkles = (cx: number, cy: number) => {
+      const palette = [
+        FAMILY_THEME.objects.sparkleGold,
+        FAMILY_THEME.objects.sparkleOrange,
+        FAMILY_THEME.objects.sparkleWhite,
+      ];
+      for (let i = 0; i < 22; i++) {
+        const angle = (i * Math.PI * 2) / 22 + Math.random() * 0.25;
+        const spd = 45 + Math.random() * 95;
+        sparklesRef.current.push({
           x: cx,
           y: cy,
           vx: Math.cos(angle) * spd,
-          vy: Math.sin(angle) * spd - 60,
-          size: 5 + Math.random() * 6,
+          vy: Math.sin(angle) * spd - 20,
+          size: 5 + Math.random() * 5,
           color: palette[i % palette.length],
-          rotation: Math.random() * Math.PI * 2,
-          vRot: (Math.random() - 0.5) * 12,
+          rotation: Math.random() * Math.PI,
+          vRot: (Math.random() - 0.5) * 3.5,
           life: 0,
-          maxLife: 1.3 + Math.random() * 0.7,
+          maxLife: 0.95 + Math.random() * 0.45,
         });
       }
     };
@@ -784,99 +929,133 @@ export function KneeSoccerModule() {
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Stadium sky & crowd backdrop
-      const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.42);
-      skyGrad.addColorStop(0, '#0f172a');
-      skyGrad.addColorStop(1, '#1e3a5f');
+      // 1. Soft painted sky gradient: light blue -> peach -> cream
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, h * 0.55);
+      skyGrad.addColorStop(0, FAMILY_THEME.paintedBackground.skyTop);
+      skyGrad.addColorStop(0.58, FAMILY_THEME.paintedBackground.skyMid);
+      skyGrad.addColorStop(1, FAMILY_THEME.paintedBackground.skyHorizon);
       ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, w, h * 0.42);
+      ctx.fillRect(0, 0, w, h);
 
-      // Stadium floodlights
-      const lightXs = [w * 0.14, w * 0.86];
-      lightXs.forEach((lx) => {
-        ctx.fillStyle = '#334155';
-        ctx.fillRect(lx - 3, h * 0.04, 6, h * 0.24);
-        ctx.fillStyle = '#cbd5e1';
-        ctx.fillRect(lx - 18, h * 0.03, 36, 12);
-        const beam = ctx.createRadialGradient(lx, h * 0.04, 4, lx, h * 0.18, w * 0.22);
-        beam.addColorStop(0, 'rgba(254, 249, 195, 0.24)');
-        beam.addColorStop(1, 'rgba(254, 249, 195, 0)');
-        ctx.fillStyle = beam;
+      // 2. Big soft clouds on the LEFT and RIGHT edges only (centre kept clear)
+      const drift = Math.sin(now * 0.00025) * 14;
+      drawPaintedCloud(ctx, w * 0.09 + drift, h * 0.16, Math.min(1.25, w / 950));
+      drawPaintedCloud(ctx, w * 0.16 - drift * 0.6, h * 0.28, Math.min(0.95, w / 1100));
+      drawPaintedCloud(ctx, w * 0.91 - drift, h * 0.17, Math.min(1.25, w / 950));
+      drawPaintedCloud(ctx, w * 0.84 + drift * 0.6, h * 0.29, Math.min(0.95, w / 1100));
+
+      // 3. Distant low-poly hills & tiny soccer pennants for depth
+      ctx.fillStyle = FAMILY_THEME.paintedBackground.hillFar;
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.44);
+      ctx.lineTo(w * 0.18, h * 0.36);
+      ctx.lineTo(w * 0.36, h * 0.42);
+      ctx.lineTo(w * 0.62, h * 0.37);
+      ctx.lineTo(w * 0.84, h * 0.41);
+      ctx.lineTo(w, h * 0.35);
+      ctx.lineTo(w, h * 0.5);
+      ctx.lineTo(0, h * 0.5);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = FAMILY_THEME.paintedBackground.hillMid;
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.46);
+      ctx.lineTo(w * 0.25, h * 0.40);
+      ctx.lineTo(w * 0.52, h * 0.44);
+      ctx.lineTo(w * 0.78, h * 0.39);
+      ctx.lineTo(w, h * 0.44);
+      ctx.lineTo(w, h * 0.52);
+      ctx.lineTo(0, h * 0.52);
+      ctx.closePath();
+      ctx.fill();
+
+      // Tiny distant flags on left/right horizon
+      [w * 0.12, w * 0.20, w * 0.80, w * 0.88].forEach((fx, idx) => {
+        const fy = h * 0.42;
+        ctx.strokeStyle = FAMILY_THEME.paintedBackground.distantFlagPole;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(lx, h * 0.16, w * 0.22, 0, Math.PI * 2);
+        ctx.moveTo(fx, fy);
+        ctx.lineTo(fx, fy - 24);
+        ctx.stroke();
+
+        ctx.fillStyle =
+          idx % 2 === 0
+            ? FAMILY_THEME.paintedBackground.distantFlagPennant
+            : FAMILY_THEME.paintedBackground.distantBannerBlue;
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - 24);
+        ctx.lineTo(fx + 14, fy - 19);
+        ctx.lineTo(fx, fy - 14);
+        ctx.closePath();
         ctx.fill();
       });
 
-      // Crowd stand silhouette
-      ctx.fillStyle = '#0b1220';
-      ctx.fillRect(0, h * 0.26, w, h * 0.14);
-      for (let x = 14; x < w; x += 22) {
-        ctx.fillStyle = x % 44 === 0 ? '#1d4ed8' : '#334155';
-        ctx.beginPath();
-        ctx.arc(x, h * 0.34 + (x % 3) * 2, 5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // 2. Striped 2D Arcade Soccer Turf
-      const turfTop = h * 0.38;
+      // 4. Low-poly warm meadow soccer pitch
+      const turfTop = h * 0.44;
       const turfH = h - turfTop;
-      const stripeCount = 7;
+      const stripeCount = 6;
       for (let i = 0; i < stripeCount; i++) {
         const sy = turfTop + (i * turfH) / stripeCount;
         const sh = turfH / stripeCount + 1;
-        ctx.fillStyle = i % 2 === 0 ? '#16a34a' : '#15803d';
+        ctx.fillStyle =
+          i % 2 === 0
+            ? FAMILY_THEME.paintedBackground.turfLight
+            : FAMILY_THEME.paintedBackground.turfDark;
         ctx.fillRect(0, sy, w, sh);
       }
 
-      // Pitch markings (goal line, penalty box, penalty arc, spot)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      // Clean cream pitch markings
+      ctx.strokeStyle = FAMILY_THEME.paintedBackground.pitchLine;
       ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
       ctx.beginPath();
-      // Goal line
-      ctx.moveTo(w * 0.04, h * 0.48);
-      ctx.lineTo(w * 0.96, h * 0.48);
-      // Penalty box
-      ctx.moveTo(w * 0.15, h * 0.48);
-      ctx.lineTo(w * 0.09, h * 0.78);
-      ctx.lineTo(w * 0.91, h * 0.78);
-      ctx.lineTo(w * 0.85, h * 0.48);
+      ctx.moveTo(w * 0.08, h * 0.54);
+      ctx.lineTo(w * 0.92, h * 0.54);
+      ctx.moveTo(w * 0.2, h * 0.54);
+      ctx.lineTo(w * 0.14, h * 0.74);
+      ctx.lineTo(w * 0.86, h * 0.74);
+      ctx.lineTo(w * 0.8, h * 0.54);
       ctx.stroke();
 
-      // Penalty arc
       ctx.beginPath();
-      ctx.arc(w * 0.5, h * 0.78, w * 0.12, 0.15, Math.PI - 0.15);
+      ctx.arc(w * 0.5, h * 0.74, Math.min(w * 0.09, 95), 0.12, Math.PI - 0.12);
       ctx.stroke();
 
-      // Penalty spot
       const spotX = w * 0.5;
-      const spotY = h * 0.83;
+      const spotY = h * 0.77;
       ctx.beginPath();
-      ctx.ellipse(spotX, spotY + 4, 14, 5, 0, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.ellipse(spotX, spotY + 4, 16, 6, 0, 0, Math.PI * 2);
+      ctx.fillStyle = FAMILY_THEME.paintedBackground.pitchLine;
       ctx.fill();
 
-      // 3. 2D Vector Soccer Goal & Net
+      // 5. Low-poly white/cream soccer goal & net
       const e = engineRef.current;
       const rippleAmt =
-        e.netRippleUntil > now ? Math.sin(now * 0.05) * 6 * ((e.netRippleUntil - now) / 600) : 0;
-      const goalW = w * 0.64;
-      const goalH = h * 0.34;
+        e.netRippleUntil > now ? Math.sin(now * 0.03) * 4 * ((e.netRippleUntil - now) / 700) : 0;
+
+      const goalW = Math.min(w * 0.56, 560);
+      const goalH = h * 0.30;
       const goalLeft = (w - goalW) / 2;
-      const goalTop = h * 0.14;
+      const goalTop = h * 0.24;
       const goalBottom = goalTop + goalH;
 
-      // Net backdrop
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.32)';
-      ctx.fillRect(goalLeft, goalTop, goalW, goalH);
+      // Soft translucent net background
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.26)';
+      ctx.beginPath();
+      ctx.roundRect(goalLeft, goalTop, goalW, goalH, [14, 14, 0, 0]);
+      ctx.fill();
 
-      // Net mesh lines
+      // Net lines
       ctx.save();
       ctx.beginPath();
-      ctx.rect(goalLeft, goalTop, goalW, goalH);
+      ctx.roundRect(goalLeft, goalTop, goalW, goalH, [14, 14, 0, 0]);
       ctx.clip();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
-      ctx.lineWidth = 1.3;
-      const cell = 20;
+      ctx.strokeStyle = FAMILY_THEME.objects.goalNet;
+      ctx.lineWidth = 1.4;
+      const cell = 24;
       for (let gx = goalLeft; gx <= goalLeft + goalW; gx += cell) {
         ctx.beginPath();
         ctx.moveTo(gx, goalTop);
@@ -891,9 +1070,9 @@ export function KneeSoccerModule() {
       }
       ctx.restore();
 
-      // Goalposts (left, crossbar, right)
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 8;
+      // Goalposts (soft rounded white frame)
+      ctx.strokeStyle = FAMILY_THEME.objects.goalPostLight;
+      ctx.lineWidth = 10;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -903,10 +1082,10 @@ export function KneeSoccerModule() {
       ctx.lineTo(goalLeft + goalW, goalBottom);
       ctx.stroke();
 
-      // 4. Corner Target Bullseyes
-      const padX = goalW * 0.11;
-      const padY = goalH * 0.2;
-      const bullR = Math.max(18, Math.min(w, h) * 0.045);
+      // 6. Gold/Orange corner targets
+      const padX = goalW * 0.13;
+      const padY = goalH * 0.24;
+      const bullR = Math.max(18, Math.min(w, h) * 0.036);
       const cornerPos: Record<TargetCorner, { x: number; y: number }> = {
         'top-left': { x: goalLeft + padX, y: goalTop + padY },
         'top-right': { x: goalLeft + goalW - padX, y: goalTop + padY },
@@ -921,37 +1100,37 @@ export function KneeSoccerModule() {
           e.hitCornerFlash !== null &&
           e.hitCornerFlash.corner === corner &&
           e.hitCornerFlash.until > now;
-        drawBullseye(ctx, pos.x, pos.y, bullR, isActive, isFlashing, now);
+        drawGoldTarget(ctx, pos.x, pos.y, bullR, isActive, isFlashing, now);
       });
 
-      // 5. Virtual Kicking Leg & Foot at Penalty Spot
+      // 7. Player leg & cleat in bright blue and white tones
       const m = liveMetricsRef.current;
-      drawVirtualKickingFoot(
+      const cfg = SENSITIVITY_CONFIGS[sensitivityRef.current];
+      drawLowPolyPlayerFoot(
         ctx,
         spotX,
         spotY,
         m.angleDeg,
-        m.angleDeg >= TARGET_EXTENSION_DEG,
+        m.angleDeg >= cfg.targetAngleDeg,
         w,
         h,
       );
 
-      // 6. Ball Physics & Motion Lines
+      // 8. Smooth ball flight & gentle motion trail
       const flight = flightRef.current;
-      const baseBallR = Math.max(18, Math.min(w, h) * 0.044);
+      const baseBallR = Math.max(19, Math.min(w, h) * 0.038);
 
       if (flight.active) {
         const rawT = Math.min(1, (now - flight.startTime) / flight.durationMs);
-        // Ease-out cubic for snappy kick launch
         const t = 1 - Math.pow(1 - rawT, 2.2);
         const inv = 1 - t;
 
         const bx = inv * inv * flight.fromX + 2 * inv * t * flight.ctrlX + t * t * flight.toX;
         const by = inv * inv * flight.fromY + 2 * inv * t * flight.ctrlY + t * t * flight.toY;
-        const ballR = baseBallR * (1 - t * 0.44);
+        const ballR = baseBallR * (1 - t * 0.42);
 
-        // Motion trail lines behind the ball
-        for (let i = 1; i <= 5; i++) {
+        // Soft cream/gold trail
+        for (let i = 1; i <= 4; i++) {
           const prevT = Math.max(0, t - i * 0.045);
           const pInv = 1 - prevT;
           const px =
@@ -962,87 +1141,90 @@ export function KneeSoccerModule() {
           ctx.moveTo(bx, by);
           ctx.lineTo(px, py);
           ctx.strokeStyle = flight.isGoal
-            ? `rgba(250, 204, 21, ${0.65 - i * 0.11})`
-            : `rgba(255, 255, 255, ${0.5 - i * 0.09})`;
-          ctx.lineWidth = Math.max(2, ballR * (0.45 - i * 0.06));
+            ? `rgba(255, 193, 7, ${0.5 - i * 0.1})`
+            : `rgba(255, 255, 255, ${0.45 - i * 0.09})`;
+          ctx.lineWidth = Math.max(2, ballR * (0.4 - i * 0.06));
           ctx.lineCap = 'round';
           ctx.stroke();
         }
 
-        // Ground shadow
-        const shadowY = flight.fromY + (flight.toY - flight.fromY) * t * 0.55 + 14;
+        // Soft shadow on grass
+        const shadowY = flight.fromY + (flight.toY - flight.fromY) * t * 0.52 + 16;
         ctx.beginPath();
-        ctx.ellipse(bx, shadowY, ballR * 0.85, ballR * 0.28, 0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.25)';
+        ctx.ellipse(bx, shadowY, ballR * 0.8, ballR * 0.25, 0, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(27, 42, 65, 0.14)';
         ctx.fill();
 
-        drawSoccerBall(ctx, bx, by, ballR, t * 10);
+        drawLowPolySoccerBall(ctx, bx, by, ballR, t * 7.5);
 
-        // Resolve impact on target arrival
         if (rawT >= 1 && !flight.resolved) {
           flight.resolved = true;
-          e.lastImpactAt = now;
 
           m.kicksCompleted += 1;
-          m.kickResults.push(flight.isGoal ? 'goal' : 'miss');
 
           if (flight.isGoal) {
             m.goalsScored += 1;
             m.score += POINTS_PER_GOAL;
-            e.netRippleUntil = now + 650;
+            e.netRippleUntil = now + 700;
             e.hitCornerFlash = { corner: flight.corner, until: now + 950 };
-            spawnConfetti(flight.toX, flight.toY);
+            e.lastMissNoteUntil = 0;
+            spawnSparkles(flight.toX, flight.toY);
+            popupsRef.current.push({
+              x: flight.toX,
+              y: flight.toY - 12,
+              text: '+100',
+              subtext: `${flight.kickAngleDeg}°`,
+              color: FAMILY_THEME.colors.orange,
+              life: 0,
+              maxLife: 1.2,
+            });
             soccerAudio.playGoalCelebration();
-            m.banner = {
-              kind: 'goal',
-              title: 'GOAL! +100 PTS',
-              subtitle: `${cornerLabel(flight.corner)} Bullseye · ${flight.kickAngleDeg}° Extension · ${flight.kickSpeedMs.toFixed(1)} m/s`,
-              expiresAt: now + 1700,
-            };
           } else {
+            e.lastMissNoteUntil = now + 2200;
+            popupsRef.current.push({
+              x: flight.toX,
+              y: flight.toY - 12,
+              text: 'Almost there!',
+              color: FAMILY_THEME.colors.blue,
+              life: 0,
+              maxLife: 1.25,
+            });
             soccerAudio.playNearMiss();
-            m.banner = {
-              kind: 'miss',
-              title: 'SO CLOSE!',
-              subtitle: `Reached ${flight.kickAngleDeg}° — Extend to ${TARGET_EXTENSION_DEG}°+ for the goal!`,
-              expiresAt: now + 1850,
-            };
           }
 
-          // Persist peak ROM and kick velocity to localStorage
           const updated = recordKickToStorage(flight.kickAngleDeg, flight.kickSpeedMs, flight.isGoal);
+          void updated;
+
           if (m.kicksCompleted >= SET_SIZE) {
             const acc = (m.goalsScored / m.kicksCompleted) * 100;
-            setStoredStats(recordSetAccuracyToStorage(acc));
+            recordSetAccuracyToStorage(acc);
             e.phase = 'set_complete';
             soccerAudio.playWhistle();
           } else {
-            setStoredStats(updated);
             e.activeCorner = pickNextCorner(e.activeCorner);
-            e.phase = m.angleDeg <= FLEX_READY_THRESHOLD_DEG ? 'ready' : 'waiting_flex';
+            e.phase = m.angleDeg <= cfg.flexReadyDeg ? 'ready' : 'waiting_flex';
           }
 
           flight.active = false;
-          syncUiNow();
+          syncHudNow();
         }
       } else if (e.phase !== 'set_complete') {
-        // Ball waiting at virtual foot on penalty spot
-        const bob = e.phase === 'ready' ? Math.sin(now * 0.005) * 2.5 : 0;
+        const bob = e.phase === 'ready' ? Math.sin(now * 0.003) * 2.5 : 0;
         ctx.beginPath();
-        ctx.ellipse(spotX, spotY + baseBallR * 0.85, baseBallR * 0.9, baseBallR * 0.28, 0, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+        ctx.ellipse(spotX, spotY + baseBallR * 0.85, baseBallR * 0.85, baseBallR * 0.26, 0, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(27, 42, 65, 0.14)';
         ctx.fill();
-        drawSoccerBall(ctx, spotX, spotY + bob, baseBallR, 0.2);
+        drawLowPolySoccerBall(ctx, spotX, spotY + bob, baseBallR, 0.15);
       }
 
-      // 7. Confetti Particles
-      if (confettiRef.current.length > 0) {
-        const nextParticles: ConfettiParticle[] = [];
-        for (const p of confettiRef.current) {
+      // 9. Soft gold/white sparkles
+      if (sparklesRef.current.length > 0) {
+        const nextSparkles: SparkleParticle[] = [];
+        for (const p of sparklesRef.current) {
           p.life += dt;
           if (p.life >= p.maxLife) continue;
-          p.vy += 520 * dt;
-          p.vx *= 0.99;
+          p.vy += 90 * dt;
+          p.vx *= 0.97;
           p.x += p.vx * dt;
           p.y += p.vy * dt;
           p.rotation += p.vRot * dt;
@@ -1052,11 +1234,49 @@ export function KneeSoccerModule() {
           ctx.rotate(p.rotation);
           ctx.globalAlpha = Math.max(0, 1 - p.life / p.maxLife);
           ctx.fillStyle = p.color;
-          ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.65);
+          // Soft 4-point diamond sparkle
+          ctx.beginPath();
+          ctx.moveTo(0, -p.size);
+          ctx.lineTo(p.size * 0.45, 0);
+          ctx.lineTo(0, p.size);
+          ctx.lineTo(-p.size * 0.45, 0);
+          ctx.closePath();
+          ctx.fill();
           ctx.restore();
-          nextParticles.push(p);
+          nextSparkles.push(p);
         }
-        confettiRef.current = nextParticles;
+        sparklesRef.current = nextSparkles;
+      }
+
+      // 10. Small soft floating score pop-ups
+      if (popupsRef.current.length > 0) {
+        const nextPopups: ScorePopup[] = [];
+        for (const pop of popupsRef.current) {
+          pop.life += dt;
+          if (pop.life >= pop.maxLife) continue;
+          const progress = pop.life / pop.maxLife;
+          const py = pop.y - progress * 34;
+          const alpha = progress < 0.2 ? progress / 0.2 : Math.max(0, 1 - (progress - 0.2) / 0.8);
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.font = `800 24px ${FAMILY_THEME.fontFamily}`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          // Soft cream pill backing behind pop-up
+          const tw = ctx.measureText(pop.text).width;
+          ctx.fillStyle = FAMILY_THEME.colors.white;
+          ctx.beginPath();
+          ctx.roundRect(pop.x - tw / 2 - 14, py - 18, tw + 28, 36, 999);
+          ctx.fill();
+
+          ctx.fillStyle = pop.color;
+          ctx.fillText(pop.text, pop.x, py);
+          ctx.restore();
+          nextPopups.push(pop);
+        }
+        popupsRef.current = nextPopups;
       }
 
       ctx.restore();
@@ -1067,264 +1287,309 @@ export function KneeSoccerModule() {
       cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [syncUiNow]);
+  }, [syncHudNow]);
 
   const cameraGuidance = camera.error ? describeCameraError(camera.error) : null;
-  const accuracyPct =
-    ui.kicksCompleted > 0 ? Math.round((ui.goalsScored / ui.kicksCompleted) * 100) : 100;
-  const goniometerPct = Math.max(0, Math.min(100, ((ui.angleDeg - 90) / 90) * 100));
-  const targetMarkerPct = ((TARGET_EXTENSION_DEG - 90) / 90) * 100; // ~77.8%
-  const isTargetExtended = ui.angleDeg >= TARGET_EXTENSION_DEG;
+  const cfg = SENSITIVITY_CONFIGS[sensitivity];
+  const storedBests = loadStoredTelemetry();
 
-  const phaseInstruction = (() => {
-    switch (ui.phase) {
+  const bottomInstruction = (() => {
+    if (hud.gentleNoteActive) {
+      return { tag: 'Almost there!', text: 'Try again gently and extend a little further.' };
+    }
+    switch (hud.phase) {
       case 'waiting_flex':
-        return 'Bend your knee back to ~90° to load the ball at your foot.';
+        return { tag: 'Bend Knee', text: 'Bend your knee gently back to load the ball.' };
       case 'ready':
-        return `Ball loaded! Kick forward past ${TARGET_EXTENSION_DEG}° toward the ${cornerLabel(ui.activeCorner)} corner.`;
+        return {
+          tag: 'Extend Knee',
+          text:
+            camera.status === 'active'
+              ? `Extend your knee gently to ${cfg.targetAngleDeg}° to score.`
+              : 'Extend your knee gently (or tap the pitch) to score.',
+        };
       case 'extending':
-        return `Keep extending! Reach ${TARGET_EXTENSION_DEG}°+ for full terminal extension.`;
+        return { tag: 'Keep Going', text: 'Extend smoothly toward the glowing gold target.' };
       case 'flight':
-        return 'Shot away!';
+        return { tag: 'Nice Kick', text: 'Smooth shot heading toward the gold target.' };
       case 'set_complete':
-        return 'Set complete! Review your telemetry or start the next set.';
+        return { tag: 'Complete', text: 'Lovely session! Play again whenever you feel ready.' };
     }
   })();
 
+  const modeCards: Array<{
+    id: LegSelection;
+    label: string;
+    title: string;
+    instruction: string;
+  }> = [
+    {
+      id: 'left',
+      label: 'Left Knee',
+      title: 'Left Leg',
+      instruction: 'Tracks your left knee gently from 90° to extension.',
+    },
+    {
+      id: 'auto',
+      label: 'Smart Track',
+      title: 'Auto Detect',
+      instruction: 'Follows whichever leg you extend comfortably.',
+    },
+    {
+      id: 'right',
+      label: 'Right Knee',
+      title: 'Right Leg',
+      instruction: 'Tracks your right knee gently from 90° to extension.',
+    },
+  ];
+
   return (
-    <div className="ks-shell">
-      {/* Header Toolbar */}
-      <header className="ks-header">
-        <div className="ks-brand">
-          <div className="ks-brand-badge" aria-hidden="true">
-            ⚽
+    <div className="ks-stage-root">
+      {/* Painted 2D World & Low-Poly Soccer Pitch */}
+      <canvas
+        ref={pitchCanvasRef}
+        className={`ks-world-canvas ${screen === 'start' ? 'ks-world-canvas--blurred' : ''}`}
+        onClick={screen === 'playing' ? triggerGentlePracticeKick : undefined}
+        aria-label="Sunny Pitch Kick 2D soccer game"
+      />
+
+      {/* ===========================
+          START SCREEN (UNIFIED ORDER)
+          =========================== */}
+      {screen === 'start' && (
+        <div className="ks-start-backdrop">
+          {/* 1. Big rounded banner */}
+          <header className="ks-start-banner">
+            <div className="ks-banner-top-row">
+              <span className="ks-yellow-tag">Knee Extension Soccer</span>
+              <span className="ks-green-chip">
+                <span className="ks-green-chip__dot" aria-hidden="true" />
+                {camera.status === 'active' ? 'Camera Ready' : 'Gentle Practice Ready'}
+              </span>
+            </div>
+            <h1 className="ks-start-banner__title">Sunny Pitch Kick</h1>
+            <p className="ks-start-banner__desc">
+              Extend your knee gently from a seated bend to send the ball into the glowing gold targets.
+            </p>
+          </header>
+
+          {/* 2. Row of rounded mode cards */}
+          <div className="ks-mode-row" role="radiogroup" aria-label="Select leg focus">
+            {modeCards.map((card) => {
+              const selected = legSelection === card.id;
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  className={`ks-mode-card ${selected ? 'is-selected' : ''}`}
+                  onClick={() => handleSelectLeg(card.id)}
+                >
+                  <div className="ks-mode-card__art">
+                    <ModeCardIllustration side={card.id} />
+                  </div>
+                  <span className="ks-mode-card__label">{card.label}</span>
+                  <h2 className="ks-mode-card__title">{card.title}</h2>
+                  <p className="ks-mode-card__desc">{card.instruction}</p>
+                </button>
+              );
+            })}
           </div>
-          <div>
-            <h1>Knee Extension Arcade Soccer</h1>
-            <p>Seated Quadriceps Rehab · Terminal Extension (90° → 180°, Target ≥ 160°)</p>
-          </div>
-        </div>
 
-        <div className="ks-toolbar">
-          <div className="ks-segmented" role="group" aria-label="Tracked leg selection">
-            {(['auto', 'left', 'right'] as const).map((side) => (
-              <button
-                key={side}
-                type="button"
-                className={legSelection === side ? 'is-active' : ''}
-                onClick={() => handleLegSelection(side)}
-              >
-                {side === 'auto' ? 'Auto Leg' : side === 'left' ? 'Left Leg' : 'Right Leg'}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            className={`ks-icon-btn ${demoMode ? 'is-active' : ''}`}
-            onClick={() => setDemoMode((v) => !v)}
-            title="Toggle manual knee simulation controls for testing without a camera"
-          >
-            {demoMode ? 'Demo Controls: ON' : 'Demo Controls'}
-          </button>
-
-          <button
-            type="button"
-            className="ks-icon-btn"
-            onClick={handleToggleMute}
-            aria-label={muted ? 'Unmute stadium audio' : 'Mute stadium audio'}
-          >
-            {muted ? '🔇 Muted' : '🔊 Sound On'}
-          </button>
-
-          <div className="ks-score-pill" aria-label={`Total score ${ui.score} points`}>
-            <span>🏆</span>
-            <span>{ui.score} PTS</span>
-          </div>
-        </div>
-      </header>
-
-      {/* Main Split Workspace */}
-      <div className="ks-grid">
-        {/* Left: 2D Flat Arcade Soccer Pitch */}
-        <section className="ks-pitch-card" aria-label="2D Soccer Pitch">
-          <div className="ks-pitch-stage">
-            <canvas ref={pitchCanvasRef} className="ks-pitch-canvas" />
-
-            <div className="ks-pitch-hud">
-              <div className="ks-hud-chip">
-                <span
-                  className={`ks-hud-dot ${
-                    ui.phase === 'ready'
-                      ? ''
-                      : ui.phase === 'extending'
-                        ? 'ks-hud-dot--amber'
-                        : 'ks-hud-dot--blue'
-                  }`}
-                />
-                <span>Target: {cornerLabel(ui.activeCorner)}</span>
-              </div>
-
-              <div className="ks-hud-chip">
-                <span>
-                  Set Progress: {ui.kicksCompleted} / {SET_SIZE}
-                </span>
-              </div>
+          {/* 3. Bottom left: sensitivity pill · Bottom right: orange Start CTA */}
+          <div className="ks-start-footer">
+            <div className="ks-sensitivity-pill" role="radiogroup" aria-label="Movement sensitivity">
+              {(['ultra-gentle', 'calm', 'responsive'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={sensitivity === mode}
+                  className={sensitivity === mode ? 'is-active' : ''}
+                  onClick={() => handleSelectSensitivity(mode)}
+                >
+                  {SENSITIVITY_CONFIGS[mode].label}
+                </button>
+              ))}
             </div>
 
-            {ui.banner && (
-              <div className="ks-banner-wrap" role="status" aria-live="polite">
-                {ui.banner.kind === 'goal' ? (
-                  <div className="ks-goal-banner">
-                    <div className="ks-goal-banner__title">{ui.banner.title}</div>
-                    <div className="ks-goal-banner__sub">{ui.banner.subtitle}</div>
-                  </div>
-                ) : (
-                  <div className="ks-miss-banner">
-                    <div className="ks-miss-banner__title">{ui.banner.title}</div>
-                    <div className="ks-miss-banner__sub">{ui.banner.subtitle}</div>
-                  </div>
-                )}
-              </div>
-            )}
+            <button type="button" className="ks-start-cta" onClick={handleStartGame}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <polygon points="6 4 20 12 6 20 6 4" />
+              </svg>
+              Start Game
+            </button>
+          </div>
+        </div>
+      )}
 
-            {ui.phase === 'set_complete' && (
-              <div className="ks-set-complete" role="dialog" aria-label="Set complete summary">
-                <div className="ks-set-card">
-                  <h2>Set Complete!</h2>
-                  <p>Great quadriceps terminal extension work across {SET_SIZE} kicks.</p>
-                  <div className="ks-set-stats">
-                    <div className="ks-set-stat">
-                      <span>Accuracy</span>
-                      <strong>{accuracyPct}%</strong>
-                    </div>
-                    <div className="ks-set-stat">
-                      <span>Score</span>
-                      <strong>{ui.score} PTS</strong>
-                    </div>
-                    <div className="ks-set-stat">
-                      <span>Peak ROM</span>
-                      <strong>{ui.peakSessionRomDeg}°</strong>
-                    </div>
-                    <div className="ks-set-stat">
-                      <span>Peak Speed</span>
-                      <strong>{ui.peakSessionSpeedMs.toFixed(1)} m/s</strong>
-                    </div>
-                  </div>
-                  <button type="button" className="ks-primary-btn" onClick={handleResetSet}>
-                    Start Next 10-Kick Set
-                  </button>
+      {/* ===========================
+          IN-GAME HUD (CLEAN FAMILY)
+          =========================== */}
+      {screen === 'playing' && (
+        <>
+          <div className="ks-hud-top">
+            {/* Top left: White progress box + Cream score box */}
+            <div className="ks-hud-left">
+              <div className="ks-progress-box">
+                <span className="ks-box-label">Progress</span>
+                <div className="ks-progress-value">
+                  <span>
+                    {hud.kicksCompleted} / {SET_SIZE}
+                  </span>
+                  <span className="ks-angle-chip">{hud.angleDeg}°</span>
                 </div>
               </div>
-            )}
-          </div>
 
-          <div className="ks-pitch-footer">
-            <div className="ks-cue">
-              <span className={`ks-cue-badge ${ui.phase === 'ready' ? 'ks-cue-badge--go' : ''}`}>
-                {ui.phase === 'ready'
-                  ? 'Ready'
-                  : ui.phase === 'extending'
-                    ? 'Extending'
-                    : ui.phase === 'waiting_flex'
-                      ? 'Flex Knee'
-                      : ui.phase === 'flight'
-                        ? 'Shot!'
-                        : 'Done'}
-              </span>
-              <span>{phaseInstruction}</span>
+              <div className="ks-score-box">
+                <span className="ks-box-label">Score</span>
+                <div className="ks-score-value">{hud.score}</div>
+              </div>
             </div>
 
-            {(demoMode || camera.status !== 'active') && (
-              <div className="ks-demo-bar">
-                {demoMode && (
-                  <label className="ks-demo-slider">
-                    <span>Sim Angle: {demoAngle}°</span>
-                    <input
-                      type="range"
-                      min={85}
-                      max={180}
-                      value={demoAngle}
-                      onChange={(ev) => handleDemoAngleChange(Number(ev.target.value))}
-                    />
-                  </label>
-                )}
+            {/* Top right: Round white buttons in exact order:
+                Recenter, Camera, Sound, Mode, Restart */}
+            <div className="ks-hud-actions">
+              <div className="ks-round-action">
                 <button
                   type="button"
-                  className="ks-mini-btn ks-mini-btn--green"
-                  onClick={() => triggerSimulatedKick(true)}
-                  disabled={ui.phase === 'flight' || ui.phase === 'set_complete'}
+                  className="ks-round-btn"
+                  onClick={handleRecenter}
+                  aria-label="Recenter knee baseline"
+                  title="Recenter"
                 >
-                  Test Goal Kick (168°)
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+                  </svg>
                 </button>
-                <button
-                  type="button"
-                  className="ks-mini-btn"
-                  onClick={() => triggerSimulatedKick(false)}
-                  disabled={ui.phase === 'flight' || ui.phase === 'set_complete'}
-                >
-                  Test Short Kick (148°)
-                </button>
+                <span className="ks-round-btn__label">Recenter</span>
               </div>
-            )}
+
+              <div className="ks-round-action">
+                <button
+                  type="button"
+                  className={`ks-round-btn ${cameraOpen || camera.status === 'active' ? 'is-active' : ''}`}
+                  onClick={handleToggleCamera}
+                  aria-label="Toggle camera"
+                  title="Camera"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+                    <circle cx="12" cy="13" r="3" />
+                  </svg>
+                </button>
+                <span className="ks-round-btn__label">Camera</span>
+              </div>
+
+              <div className="ks-round-action">
+                <button
+                  type="button"
+                  className={`ks-round-btn ${!muted ? 'is-active' : ''}`}
+                  onClick={handleToggleSound}
+                  aria-label={muted ? 'Turn sound on' : 'Mute sound'}
+                  title="Sound"
+                >
+                  {muted ? (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <line x1="23" y1="9" x2="17" y2="15" />
+                      <line x1="17" y1="9" x2="23" y2="15" />
+                    </svg>
+                  ) : (
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                      <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                    </svg>
+                  )}
+                </button>
+                <span className="ks-round-btn__label">Sound</span>
+              </div>
+
+              <div className="ks-round-action">
+                <button
+                  type="button"
+                  className="ks-round-btn"
+                  onClick={handleOpenModeScreen}
+                  aria-label="Choose leg mode"
+                  title="Mode"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="3" width="7" height="7" rx="2" />
+                    <rect x="14" y="3" width="7" height="7" rx="2" />
+                    <rect x="3" y="14" width="7" height="7" rx="2" />
+                    <rect x="14" y="14" width="7" height="7" rx="2" />
+                  </svg>
+                </button>
+                <span className="ks-round-btn__label">Mode</span>
+              </div>
+
+              <div className="ks-round-action">
+                <button
+                  type="button"
+                  className="ks-round-btn"
+                  onClick={() => resetSet(true)}
+                  aria-label="Restart set"
+                  title="Restart"
+                >
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                    <path d="M3 3v5h5" />
+                  </svg>
+                </button>
+                <span className="ks-round-btn__label">Restart</span>
+              </div>
+            </div>
           </div>
-        </section>
 
-        {/* Right Panel: Camera Pose Tracker + Real-Time Telemetry Dashboard */}
-        <aside className="ks-telemetry-col" aria-label="Real-time clinical telemetry">
-          {/* Pose Camera Feed */}
-          <div className="ks-camera-card">
-            <CameraView
-              videoRef={videoRef}
-              canvasRef={canvasRef}
-              live={camera.status === 'active'}
-              badges={
-                camera.status === 'active' ? (
+          {/* Floating Camera PiP (only visible when Camera button opens it) */}
+          {cameraOpen && (
+            <div className="ks-camera-pip">
+              <CameraView
+                videoRef={videoRef}
+                canvasRef={canvasRef}
+                live={camera.status === 'active'}
+                badges={
+                  camera.status === 'active' ? (
+                    <>
+                      <CameraPill warn={!hud.poseDetected}>
+                        {hud.poseDetected ? hud.activeLegLabel : 'Looking for leg'}
+                      </CameraPill>
+                      <CameraPill>{hud.angleDeg}°</CameraPill>
+                    </>
+                  ) : undefined
+                }
+                overlay={
                   <>
-                    <CameraPill warn={!ui.poseDetected}>
-                      {ui.poseDetected ? `${ui.activeLegLabel} Tracked` : 'Searching for leg…'}
-                    </CameraPill>
-                    <CameraPill>{tracker.fps} FPS</CameraPill>
+                    {camera.status === 'idle' && (
+                      <CameraPermissionPrompt onEnable={() => void camera.start()} />
+                    )}
+                    {(camera.status === 'starting' ||
+                      (camera.status === 'active' && tracker.status === 'loading')) && (
+                      <CameraBusy
+                        label={
+                          camera.status === 'starting'
+                            ? 'Starting camera…'
+                            : 'Preparing pose tracking…'
+                        }
+                      />
+                    )}
+                    {camera.status === 'error' && cameraGuidance && (
+                      <CameraErrorOverlay
+                        guidance={cameraGuidance}
+                        onRetry={() => void camera.start(camera.deviceId)}
+                      />
+                    )}
                   </>
-                ) : undefined
-              }
-              hint={
-                camera.status === 'active' && !ui.poseDetected ? (
-                  <span className="camera-pill">
-                    Angle your chair slightly sideways so hip, knee &amp; ankle are visible
-                  </span>
-                ) : undefined
-              }
-              overlay={
-                <>
-                  {camera.status === 'idle' && (
-                    <CameraPermissionPrompt onEnable={() => void camera.start()} />
-                  )}
-                  {(camera.status === 'starting' ||
-                    (camera.status === 'active' && tracker.status === 'loading')) && (
-                    <CameraBusy
-                      label={
-                        camera.status === 'starting'
-                          ? 'Starting camera…'
-                          : 'Loading MediaPipe Pose model…'
-                      }
-                    />
-                  )}
-                  {camera.status === 'error' && cameraGuidance && (
-                    <CameraErrorOverlay
-                      guidance={cameraGuidance}
-                      onRetry={() => void camera.start(camera.deviceId)}
-                    />
-                  )}
-                </>
-              }
-            />
+                }
+              />
 
-            {camera.status === 'active' && (
-              <div className="ks-camera-controls">
-                {camera.devices.length > 1 && (
+              <div className="ks-camera-pip__footer">
+                {camera.devices.length > 1 ? (
                   <select
-                    className="ks-camera-select"
+                    className="ks-camera-pip__select"
                     aria-label="Select camera"
                     value={camera.deviceId ?? ''}
                     onChange={(ev) => void camera.selectDevice(ev.target.value)}
@@ -1335,140 +1600,74 @@ export function KneeSoccerModule() {
                       </option>
                     ))}
                   </select>
+                ) : (
+                  <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#52647D' }}>
+                    {camera.status === 'active' ? 'Tracking active' : 'Camera paused'}
+                  </span>
                 )}
-                <button type="button" className="ks-mini-btn" onClick={camera.stop}>
-                  Stop Camera
-                </button>
+                {camera.status === 'active' && (
+                  <button
+                    type="button"
+                    className="ks-camera-pip__btn"
+                    onClick={() => {
+                      camera.stop();
+                      setCameraOpen(false);
+                    }}
+                  >
+                    Hide
+                  </button>
+                )}
               </div>
-            )}
+            </div>
+          )}
 
-            {tracker.error && (
-              <div style={{ color: '#fca5a5', fontSize: '0.78rem', textAlign: 'left' }}>
-                Pose tracker error: {tracker.error.message}{' '}
-                <button type="button" className="ks-link-btn" style={{ color: '#7dd3fc' }} onClick={tracker.retry}>
-                  Retry
-                </button>
-              </div>
-            )}
+          {/* Bottom centre: one white pill with short instruction and blue action tag */}
+          <div className="ks-hud-bottom">
+            <div className="ks-instruction-pill" role="status" aria-live="polite">
+              <span className="ks-blue-action-tag">{bottomInstruction.tag}</span>
+              <span>{bottomInstruction.text}</span>
+            </div>
           </div>
 
-          {/* Telemetry Dashboard */}
-          <div className="ks-panel">
-            <div className="ks-panel-header">
-              <h2>Live Telemetry</h2>
-              <span className="ks-target-tag">Target ≥ {TARGET_EXTENSION_DEG}°</span>
-            </div>
-
-            {/* 1. Live Knee Angle + Goniometer Bar */}
-            <div className="ks-metric-hero">
-              <div className="ks-metric-top">
-                <div>
-                  <div className="ks-metric-label">Live Knee Angle</div>
-                  <div className={`ks-metric-value-lg ${isTargetExtended ? 'is-target' : ''}`}>
-                    {ui.angleDeg}°
+          {/* Gentle Set Complete Summary */}
+          {hud.phase === 'set_complete' && (
+            <div className="ks-complete-backdrop" role="dialog" aria-label="Session complete">
+              <div className="ks-complete-card">
+                <span className="ks-green-chip">
+                  <span className="ks-green-chip__dot" aria-hidden="true" />
+                  10 Kicks Completed
+                </span>
+                <h2>Lovely Session!</h2>
+                <p>Great gentle knee extension practice today.</p>
+                <div className="ks-complete-stats">
+                  <div className="ks-complete-stat">
+                    <span>Score</span>
+                    <strong>{hud.score}</strong>
+                  </div>
+                  <div className="ks-complete-stat">
+                    <span>Best ROM</span>
+                    <strong>{Math.max(hud.peakSessionRomDeg, storedBests.peakRomDeg)}°</strong>
+                  </div>
+                  <div className="ks-complete-stat">
+                    <span>Top Speed</span>
+                    <strong>
+                      {Math.max(hud.peakSessionSpeedMs, storedBests.peakKickVelocityMs).toFixed(1)} m/s
+                    </strong>
                   </div>
                 </div>
-                <span
-                  className={`ks-zone-pill ${
-                    isTargetExtended ? 'is-target' : ui.angleDeg <= FLEX_READY_THRESHOLD_DEG ? 'is-ready' : ''
-                  }`}
-                >
-                  {isTargetExtended
-                    ? 'Full Extension!'
-                    : ui.angleDeg <= FLEX_READY_THRESHOLD_DEG
-                      ? 'Flexed / Ready'
-                      : 'Extending…'}
-                </span>
-              </div>
-
-              <div
-                className="ks-goniometer"
-                role="progressbar"
-                aria-label="Knee extension goniometer"
-                aria-valuemin={90}
-                aria-valuemax={180}
-                aria-valuenow={Math.max(90, Math.min(180, ui.angleDeg))}
-              >
-                <div className="ks-goniometer__fill" style={{ width: `${goniometerPct}%` }} />
-                <div
-                  className="ks-goniometer__threshold"
-                  style={{ left: `${targetMarkerPct}%` }}
-                  title={`Target: ${TARGET_EXTENSION_DEG}°`}
-                />
-              </div>
-              <div className="ks-goniometer__labels">
-                <span>90° Flexed</span>
-                <span>160° Target</span>
-                <span>180°</span>
-              </div>
-            </div>
-
-            {/* 2. Kick Speed, 3. Target Accuracy, 4. Kicks Completed */}
-            <div className="ks-metric-grid">
-              <div className="ks-stat-box">
-                <span className="ks-metric-label">Kick Speed</span>
-                <span className="ks-stat-val">
-                  {(ui.footSpeedMs > 0.25 ? ui.footSpeedMs : ui.lastKickSpeedMs).toFixed(1)} m/s
-                </span>
-                <span className="ks-stat-sub">
-                  Last shot: {ui.lastKickSpeedMs.toFixed(1)} m/s
-                </span>
-              </div>
-
-              <div className="ks-stat-box">
-                <span className="ks-metric-label">Target Accuracy</span>
-                <span className="ks-stat-val">{accuracyPct}%</span>
-                <span className="ks-stat-sub">
-                  {ui.goalsScored} / {ui.kicksCompleted || 0} on target
-                </span>
-              </div>
-
-              <div className="ks-stat-box ks-stat-box--wide">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                  <span className="ks-metric-label">Kicks Completed</span>
-                  <button type="button" className="ks-link-btn" onClick={handleResetSet}>
-                    Reset Set
+                <div className="ks-complete-actions">
+                  <button type="button" className="ks-btn-cream" onClick={handleOpenModeScreen}>
+                    Change Leg
+                  </button>
+                  <button type="button" className="ks-btn-orange" onClick={() => resetSet(true)}>
+                    Play Again
                   </button>
                 </div>
-                <span className="ks-stat-val">
-                  {ui.kicksCompleted} / {SET_SIZE} Kicks
-                </span>
-                <div className="ks-kicks-dots" aria-hidden="true">
-                  {Array.from({ length: SET_SIZE }, (_, idx) => {
-                    const outcome = ui.kickResults[idx];
-                    const isCurrent = idx === ui.kicksCompleted && ui.phase !== 'set_complete';
-                    return (
-                      <div
-                        key={idx}
-                        className={`ks-kick-dot ${
-                          outcome === 'goal'
-                            ? 'is-goal'
-                            : outcome === 'miss'
-                              ? 'is-miss'
-                              : isCurrent
-                                ? 'is-current'
-                                : ''
-                        }`}
-                      />
-                    );
-                  })}
-                </div>
               </div>
             </div>
-
-            {/* Stored localStorage Personal Bests */}
-            <div className="ks-bests">
-              <div>
-                Saved Bests: <strong>{storedStats.peakRomDeg}° ROM</strong> ·{' '}
-                <strong>{storedStats.peakKickVelocityMs.toFixed(1)} m/s</strong>
-              </div>
-              <button type="button" className="ks-link-btn" onClick={handleClearStoredBests}>
-                Clear
-              </button>
-            </div>
-          </div>
-        </aside>
-      </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

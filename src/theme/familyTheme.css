@@ -1,0 +1,40 @@
+:root {
+  --family-font: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+
+  /* Core Brand Colours */
+  --family-blue: #1E88E5;
+  --family-blue-light: #64B5F6;
+  --family-blue-soft: #E3F2FD;
+
+  --family-orange: #F57C00;
+  --family-orange-light: #FFA726;
+
+  --family-gold: #FFC107;
+  --family-gold-light: #FFE082;
+  --family-gold-glow: rgba(255, 193, 7, 0.45);
+
+  --family-navy: #1B2A41;
+  --family-navy-muted: #52647D;
+
+  --family-white: #FFFFFF;
+  --family-cream: #FFF9F0;
+  --family-cream-warm: #FFF3E2;
+
+  /* Soft Green Status Chip */
+  --family-green-bg: #E6F6EC;
+  --family-green-text: #2E7D4F;
+  --family-green-dot: #4CAF50;
+
+  /* Painted Sky & Surfaces */
+  --family-sky-top: #CFE9FB;
+  --family-sky-peach: #FCE2CC;
+  --family-sky-cream: #FFF8ED;
+
+  /* Soft Radii & Shadows */
+  --radius-pill: 9999px;
+  --radius-card: 24px;
+  --radius-banner: 28px;
+  --shadow-soft: 0 12px 32px rgba(27, 42, 65, 0.10);
+  --shadow-pill: 0 8px 22px rgba(27, 42, 65, 0.10);
+  --shadow-orange-cta: 0 12px 26px rgba(245, 124, 0, 0.30);
+}
